@@ -53,6 +53,24 @@ Hand-drawn style, made with Excalidraw. Each `.excalidraw` file opens on [excali
 
 ![the factory loop](docs/diagrams/factory-loop.svg)
 
+**Each step: who runs it, what it reads, what it writes** ([edit](docs/diagrams/factory-steps.excalidraw))
+
+![each step of the factory](docs/diagrams/factory-steps.svg)
+
+| Step | Who runs it | Reads | Writes (in `.factory/<n>/` unless noted) | The script checks |
+|---|---|---|---|---|
+| 1 Pick | script `F next` | issues labeled `factory`, their labels and state comments | nothing | resume first, then answered, then oldest new |
+| 2 Intake | agent `intake` (Sonnet) | `AGENTS.md`/`CLAUDE.md`, the baselines it lists, `issue.md` | `intake.md`, `route.json` (`F route`), an issue comment and label | first line `DECISION:`; no accept without `route.json` |
+| 3 Plan | agent `planner` (Sonnet) | `AGENTS.md`, baselines, testing doc, `intake.md`, the code | `check-plan.md` | first line `PLAN: READY` or `BLOCKED` |
+| 4 Build | agent `builder-<n>` (Sonnet; Opus for high risk) | `AGENTS.md`, `check-plan.md`, `intake.md`; on later rounds the failing `gate.log`, `verify-*.md`, `review-*.md` or `feedback-*.md` | commits on `claude/factory-<n>` (code, tests, and the repo docs the change made wrong, such as STATUS or DECISIONS), `build.md` | `STATUS: READY`, clean tree, branch pushed |
+| 5 Gate | script `F gate` | `.claude/factory.json` from the base branch | `gate.log` (commit, exit code, synced) | checks command exit 0, no protected path touched, record matches HEAD |
+| 6 Verify | agent `verifier` (fresh context) | `AGENTS.md`, `check-plan.md`, `intake.md`, the whole diff; `build.md` last | `verify-<round>.md` | first line `VERDICT: PASS` or `FAIL` |
+| 7 PR | the factory skill | `check-plan.md`, `gate.log`, `verify-<round>.md` | a draft PR on GitHub: `Closes #n`, plan, real output | exactly one open PR from the branch |
+| 8 Review | agent `reviewer`, one per lens (code, ui, security) | `AGENTS.md`, design rules, `intake.md`, `check-plan.md`, the diff, the GitHub review bot's comment (code lens) | `review-<lens>-<round>.md`, then a synced `gate.log` | every lens PASS and a green gate merged with the latest base |
+| 9 Hand-off | you | the PR | `feedback-<k>.md` if you send it back | the factory never merges |
+
+A repo's own `.claude/agents/<role>.md` adds rules to the matching step; it never changes the file or first line above. Repo docs (STATUS, DECISIONS, ROADMAP) are updated by the builder because the repo's `AGENTS.md` says so; the verifier checks it.
+
 **The state machine**: every move is checked by the script against evidence files ([edit](docs/diagrams/factory-states.excalidraw))
 
 ![the factory state machine](docs/diagrams/factory-states.svg)
@@ -139,5 +157,5 @@ Tests: `node --test plugins/factory/bin/*.test.mjs`
 
 ## How it relates to forge
 
-forge is for hands-on work in a chat (start, spec, build, ship). factory is the unattended queue runner. factory borrows forge's ideas (evidence before claims, test first, bounded loops, validate findings before acting) and installs on its own. Using both in one repo is fine: forge's guard hooks then also protect factory runs. Evals are next.
+forge is for hands-on work in a chat (start, spec, build, ship). factory is the unattended queue runner. factory does not call forge at runtime and does not need it installed. factory borrows forge's ideas (evidence before claims, test first, bounded loops, validate findings before acting) and installs on its own. Using both in one repo is fine: forge's guard hooks then also protect factory runs. Evals are next.
 
