@@ -22,7 +22,7 @@ import {
 
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 const gh = (args, input) => {
-  const out = execFileSync('gh', ['api', ...args], { encoding: 'utf8', input })
+  const out = execFileSync('gh', ['api', ...args], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] })
   return out.trim() ? JSON.parse(out) : null
 }
 const repo = () => repoFromRemote(git('remote', 'get-url', 'origin'))

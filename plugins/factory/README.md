@@ -127,7 +127,7 @@ GitHub is the whole project hub: docs (PRD, ERD in Mermaid, design, decisions) i
 
 ```
 skills/factory/SKILL.md   the orchestrator (/factory run, status, setup)
-agents/                   intake, planner, builder, verifier, reviewer (one lens per spawn: code, security, ui); a repo's own .claude/agents/<role>.md wins
+agents/                   intake, planner, builder, verifier, reviewer (one lens per spawn: code, security, ui); a repo's own .claude/agents/<role>.md adds rules, never replaces the output contract
 hooks/hooks.json          SubagentStop: runs the checks when the builder stops, sends it back once if red
 bin/lib.mjs               pure logic: picking, state machine, labels, routing, protected paths (tested)
 bin/factory.mjs           CLI: config, labels, next, state, move, route, gate [--sync], hook (gh api REST + git)
