@@ -2,7 +2,7 @@
 
 Turns GitHub issues into reviewed pull requests with Claude Code, in the cloud on a schedule or on your own machine when you ask. You stay the one who merges.
 
-> Status: v0.2, 2026-12-12. Not yet run end to end on a real repo; Mote is the first.
+> Status: v0.3, 2026-12-12. Not yet run end to end on a real repo; Mote is the first.
 
 ## Install
 
@@ -45,6 +45,30 @@ For the automatic version, create a Claude Code scheduled cloud task on the repo
 
 The GIFs are drawn from [`docs/flow/flow.html`](docs/flow/flow.html). Open it in a browser to replay either mode, and run `node docs/flow/render.mjs` to re-render the GIFs (needs Playwright and ffmpeg).
 
+## Diagrams
+
+Hand-drawn style, made with Excalidraw. Each `.excalidraw` file opens on [excalidraw.com](https://excalidraw.com) (drag it onto the canvas) to edit or share; `docs/diagrams/make.py` regenerates them and `docs/diagrams/render.mjs` re-exports the SVGs.
+
+**The loop** ([edit](docs/diagrams/factory-loop.excalidraw))
+
+![the factory loop](docs/diagrams/factory-loop.svg)
+
+**The state machine**: every move is checked by the script against evidence files ([edit](docs/diagrams/factory-states.excalidraw))
+
+![the factory state machine](docs/diagrams/factory-states.svg)
+
+**What runs where** ([edit](docs/diagrams/factory-architecture.excalidraw))
+
+![what runs where](docs/diagrams/factory-architecture.svg)
+
+**Which model does what** ([edit](docs/diagrams/factory-model-routing.excalidraw))
+
+![model routing](docs/diagrams/factory-model-routing.svg)
+
+**GitHub as the project hub** ([edit](docs/diagrams/project-hub.excalidraw))
+
+![project hub](docs/diagrams/project-hub.svg)
+
 ## The loop
 
 | # | Step | Who | Leaves behind |
@@ -59,7 +83,9 @@ The GIFs are drawn from [`docs/flow/flow.html`](docs/flow/flow.html). Open it in
 | 8 | Fix review findings, at most 3 rounds. Before `factory:ready`, merge the latest base in and gate again | agent + script | labels, PR comments |
 | 9 | You merge. The issue closes and the board card moves to Done | you | merged PR |
 
-Every step that can be a script is a script (picking, gating, labels), so it is tested and cheap. Agents only do judgment: intake, planning, building, verifying, reviewing.
+Every step that can be a script is a script (picking, gating, labels, state), so it is tested and cheap. Agents only do judgment: intake, planning, building, verifying, reviewing.
+
+**Deterministic state.** The job's stage changes only through `factory.mjs move`, a fixed state machine in `bin/lib.mjs` that refuses any move not in its table. For intake, plan, build, gate, verify and review, the script reads the verdict from the evidence itself (the agent's file, or the gate's record for the exact commit) and refuses a missing file, a malformed verdict, a stale gate, an unpushed branch, or a review pass without a green gate on the latest base. Entering a step deletes that step's old evidence, so a crashed agent can't leave a stale "pass" behind.
 
 ## Models: cheapest that does the job
 

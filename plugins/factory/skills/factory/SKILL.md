@@ -19,7 +19,7 @@ You are the orchestrator. You run the loop, call the script for every determinis
 
 ## Files
 
-Each job has a scratch folder `.factory/<n>/` in the repo checkout (gitignored). It holds `issue.md`, `intake.md`, `route.json`, `check-plan.md`, `build.md`, `gate-<round>.log`, `verify-<round>.md`, `review-<lens>-<round>.md`, and `feedback-<k>.md`. The scratch folder is disposable: everything that matters is also on GitHub (labels, state comments, the branch, the PR).
+Each job has a scratch folder `.factory/<n>/` in the repo checkout (gitignored). It holds `issue.md`, `intake.md`, `route.json`, `check-plan.md`, `build.md`, `gate.log` (the gate's record, written only by `F gate`), `verify-<round>.md`, `review-<lens>-<round>.md`, and `feedback-<k>.md`. The scratch folder is disposable: everything that matters is also on GitHub (labels, state comments, the branch, the PR).
 
 ## Agents
 
@@ -54,8 +54,8 @@ For a repo that has no `.claude/factory.json` yet:
 ## /factory <anything else>
 
 The user is talking to the factory. Work out which job and what they want; ask if it isn't clear. State still changes only through `F move`.
-- **Feedback on a `ready` or `needs-human` job**: write their words verbatim to `.factory/<n>/feedback-<k>.md`, `F move <n> rework <one-line summary>`, then go to Build with the prompt naming that file. Feedback outranks the plan and the reviews where they disagree.
-- **Reject a parked job**: post their reason on the issue, `F move <n> reject`, close the job's PR if one exists.
+- **Feedback on a `ready` or `needs-human` job**: write their words verbatim to `.factory/<n>/feedback-<k>.md`, `F move <n> rework --note <one-line summary>`, then go to Build with the prompt naming that file. Feedback outranks the plan and the reviews where they disagree.
+- **Reject a parked job**: `F move <n> reject --note <their reason>`, close the job's PR if one exists.
 - **A new task**: create an issue with `gh api repos/<owner>/<repo>/issues -f title=... -f body=...` and add the queue label only if they asked the factory to build it.
 - **A question**: answer from `F state`, the issue, the PR and `.factory/<n>/`.
 
@@ -71,33 +71,34 @@ Then go to the step for `stage`: `new` or `needs-info` → Intake. `intake` → 
 
 Checkout: `git fetch origin <base> claude/factory-<n>` (the branch may not exist yet), then `git checkout claude/factory-<n>` or `git checkout -b claude/factory-<n> FETCH_HEAD` from the base. Run the repo's install step from AGENTS.md once.
 
+### How state moves
+
+The job's stage only changes through `F move <n>`. For intake, plan, build, gate, verify and review, **the script reads the verdict from the evidence itself**: the first line of the agent's file, or the gate's record for the current commit. You don't tell it what happened; if you pass a verdict anyway and it disagrees with the files, it refuses. A missing file, a malformed first line, a gate record for another commit, an unpushed or dirty branch, or a review pass without a synced green gate are all refused with the fix. When `F move` refuses, fix the cause or stop the job and report; never work around it. Add context for the issue comment with `--note <text>`.
+
 ### Intake
-`F move <n> start`. Spawn intake. Then by the first line of `intake.md`:
-- `DECISION: ACCEPT` → `F route <n>` (stop the job if it refuses: intake wrote an unknown risk or surface), `F move <n> accept`, go to Plan.
-- `DECISION: ASK` → post the questions from `intake.md` as an issue comment, `F move <n> ask`. Job rests.
-- `DECISION: REJECT` → post the reason, `F move <n> reject`. Job rests.
+`F move <n> start`. Spawn intake. Then `F move <n>` (it reads `intake.md`). If intake accepted, run `F route <n>` before anything else (stop the job if it refuses: intake wrote an unknown risk or surface). If it asked or rejected, post the questions or reason from `intake.md` as an issue comment; the job rests.
 
 ### Plan
-Spawn planner. `PLAN: READY` → `F move <n> done` (round 1 starts), go to Build. `PLAN: BLOCKED` → post the blocker as an issue comment, `F move <n> ask`. Job rests.
+Spawn planner, then `F move <n>`. Ready: round 1 starts, go to Build. Blocked: post the blocker from `check-plan.md` as an issue comment; the job rests at `needs-info`.
 
 ### Build
-Spawn builder (round `r`; on round 2+ the prompt also names the failing `gate-*`, `verify-*` or `review-*` file to address). `STATUS: READY` → push the branch (`git push -u origin claude/factory-<n>`), `F move <n> done`, go to Gate. `STATUS: BLOCKED` → `F move <n> blocked` with the reason as the note. Job rests.
+Spawn the builder named `builder-<n>`; on later rounds in the same session, resume that same builder with SendMessage instead, so it keeps its context (cheaper). In a new session, spawn a fresh one; it reads `build.md` and `git log` to catch up. (Round `r`; on round 2+ the prompt names what failed: `gate.log`, `verify-<r-1>.md`, the `review-*-<r-1>.md` files with CHANGES, or `feedback-<k>.md`). If `build.md` says READY, push the branch (`git push -u origin claude/factory-<n>`). Then `F move <n>`. READY goes to Gate; BLOCKED rests at `needs-human`.
 
 ### Gate
-`F gate <n>` (copy its log to `.factory/<n>/gate-<r>.log`). PASS → `F move <n> pass`, go to Verify. FAIL → `F move <n> fail`; if the new stage is `build`, go to Build; if `needs-human`, the job rests.
+`F gate <n>` writes `.factory/<n>/gate.log` with a record of the commit and exit code. Then `F move <n>`: pass goes to Verify; fail goes back to Build for the next round, or rests at `needs-human` after the last round.
 
 ### Verify
-Spawn verifier. `PASS` → `F move <n> pass`, go to PR. `FAIL` → `F move <n> fail`, same as a failed gate.
+Spawn verifier (it writes `verify-<r>.md`), then `F move <n>`. Pass goes to PR; fail is the same as a failed gate.
 
 ### PR
 If `.factory/<n>/route.json` is missing (fresh container), run `F route <n>` again first; it needs `intake.md`, so re-run intake without moving the state if that is missing too.
 
-If no PR exists for the branch, open a draft with `gh api repos/<owner>/<repo>/pulls -f head=claude/factory-<n> -f base=<base> -F draft=true`, title from the issue, body: `Closes #<n>`, the check plan, and the real gate and verify output (the proof). Add any attribution lines the repo or session requires. Otherwise update the body. `F move <n> done`, go to Review.
+If no PR exists for the branch, open a draft with `gh api repos/<owner>/<repo>/pulls -f head=claude/factory-<n> -f base=<base> -F draft=true`, title from the issue, body: `Closes #<n>`, the check plan, and the real gate and verify output (the proof). Add any attribution lines the repo or session requires. Otherwise update the body. `F move <n> done` (it checks the PR exists), go to Review.
 
 ### Review
-Spawn one reviewer per lens in `route.json` → `reviewers`, **in one message** so they run in parallel, each with `Lens: <lens>.` in the prompt and its model. If the repo runs a GitHub review workflow, wait for its review on the current head (at most 15 minutes) and give its findings to the `code` lens. Wait for every lens. Then:
-- **All PASS**: run `F gate <n> --sync`. It merges the latest base into the branch and runs the checks again, because another PR may have merged since. On PASS push the branch, mark the PR ready (`gh api -X POST repos/<owner>/<repo>/pulls/<pr>/ccr/ready_for_review`, or the REST equivalent the environment allows), assign the repo owner, `F move <n> pass`. The job rests at `ready`: tell the human the PR link. On FAIL (a conflict or red checks): `F move <n> changes` with the gate output as the note, then Build or rest at `needs-human`.
-- **Any CHANGES**: `F move <n> changes`, then Build (the prompt names every `review-*-<r>.md` with CHANGES) or rest at `needs-human`.
+Spawn one reviewer per lens in `route.json` → `reviewers`, **in one message** so they run in parallel, each with `Lens: <lens>.` in the prompt and its model. If the repo runs a GitHub review workflow, wait for its review on the current head (at most 15 minutes) and give its findings to the `code` lens. Wait for every lens.
+- If every lens wrote `VERDICT: PASS`: run `F gate <n> --sync`. It merges the latest base into the branch and runs the checks again, because another PR may have merged since. If it passes, push the branch.
+- Then `F move <n>`. It passes only when every lens passed **and** the synced gate is green on the current commit. Pass: mark the PR ready (`gh api -X POST repos/<owner>/<repo>/pulls/<pr>/ccr/ready_for_review`, or the REST equivalent the environment allows), assign the repo owner, and tell the human the PR link; the job rests at `ready`. Changes: go to Build, or rest at `needs-human` after the last round.
 
 ## Report
 

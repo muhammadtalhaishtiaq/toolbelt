@@ -188,3 +188,70 @@ export function repliedSince (comments, author, operator) {
 }
 
 export const isBuilderAgent = type => typeof type === 'string' && /(^|:)builder$/.test(type)
+
+// ---- Evidence: the script reads each step's verdict itself ----
+// The orchestrator never says "it passed": `move` reads the agent's file or the
+// gate's record and derives the verdict. A missing or malformed file is refused.
+
+export const EVIDENCE_STAGES = new Set(['intake', 'plan', 'build', 'gate', 'verify', 'review'])
+
+const FIRST_LINE = {
+  intake: { file: () => 'intake.md', map: { 'DECISION: ACCEPT': 'accept', 'DECISION: ASK': 'ask', 'DECISION: REJECT': 'reject' } },
+  plan: { file: () => 'check-plan.md', map: { 'PLAN: READY': 'done', 'PLAN: BLOCKED': 'ask' } },
+  build: { file: () => 'build.md', map: { 'STATUS: READY': 'done', 'STATUS: BLOCKED': 'blocked' } },
+  verify: { file: r => `verify-${r}.md`, map: { 'VERDICT: PASS': 'pass', 'VERDICT: FAIL': 'fail' } }
+}
+
+const firstLine = text => (text ?? '').split('\n', 1)[0].trim()
+
+export function gateRecord ({ commit, exit, synced, checks }) {
+  return `GATE-RECORD\nCOMMIT: ${commit}\nEXIT: ${exit}\nSYNCED: ${synced ? 'yes' : 'no'}\nCHECKS: ${checks}\n`
+}
+
+export function parseGateRecord (text) {
+  const lines = (text ?? '').split('\n')
+  if (lines[0] !== 'GATE-RECORD') return null
+  const h = {}
+  for (const l of lines.slice(1, 5)) { const i = l.indexOf(': '); if (i > 0) h[l.slice(0, i)] = l.slice(i + 2) }
+  if (!h.COMMIT || !/^-?\d+$/.test(h.EXIT ?? '')) return null
+  return { commit: h.COMMIT, exit: Number(h.EXIT), synced: h.SYNCED === 'yes' }
+}
+
+function gateFor (files, head) {
+  const rec = parseGateRecord(files['gate.log'])
+  if (!rec) throw new Error('no gate record: run `factory.mjs gate <n>` first')
+  if (rec.commit !== head) throw new Error(`gate.log is for another commit (${rec.commit.slice(0, 7)}), not HEAD ${head.slice(0, 7)}: run the gate again`)
+  return rec
+}
+
+export function evidenceVerdict (stage, files, { round, head, lenses }) {
+  const rule = FIRST_LINE[stage]
+  if (rule) {
+    const name = rule.file(round)
+    if (!(name in files)) throw new Error(`${name} is missing: the ${stage} step didn't write its file`)
+    const v = rule.map[firstLine(files[name])]
+    if (!v) throw new Error(`${name} starts with "${firstLine(files[name])}", want one of: ${Object.keys(rule.map).join(' | ')}`)
+    return v
+  }
+  if (stage === 'gate') return gateFor(files, head).exit === 0 ? 'pass' : 'fail'
+  if (stage === 'review') {
+    const verdicts = lenses.map(l => {
+      const name = `review-${l}-${round}.md`
+      if (!(name in files)) throw new Error(`${name} is missing: the ${l} review hasn't finished`)
+      const line = firstLine(files[name])
+      if (line !== 'VERDICT: PASS' && line !== 'VERDICT: CHANGES') throw new Error(`${name} starts with "${line}", want VERDICT: PASS | VERDICT: CHANGES`)
+      return line
+    })
+    if (verdicts.includes('VERDICT: CHANGES')) return 'changes'
+    let rec
+    try { rec = gateFor(files, head) } catch (e) { throw new Error(`all reviews passed; now run \`factory.mjs gate <n> --sync\` (${e.message})`) }
+    if (!rec.synced) throw new Error('all reviews passed; now run `factory.mjs gate <n> --sync` so the branch is checked on the latest base')
+    return rec.exit === 0 ? 'pass' : 'changes'
+  }
+  throw new Error(`${stage} has no evidence file`)
+}
+
+// Files to delete when a job enters a stage, so a verdict can only come from this run of the step.
+export function staleFiles (stage, round) {
+  return { intake: ['intake.md'], plan: ['check-plan.md'], build: ['build.md'], gate: ['gate.log'], verify: [`verify-${round}.md`] }[stage] ?? []
+}

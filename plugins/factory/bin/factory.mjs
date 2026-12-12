@@ -4,18 +4,20 @@
 //   factory.mjs labels                    create the factory labels if missing
 //   factory.mjs next                      which issue to work on: {"action":"start|resume","number":..} or null
 //   factory.mjs state <n>                 the job's stage and round
-//   factory.mjs move <n> <verdict> [note] advance the job, post the state comment, set the stage label
+//   factory.mjs move <n> [verdict] [--note text]  advance the job, post the state comment, set the stage label.
+//                                         For intake, plan, build, gate, verify and review the verdict is read
+//                                         from the job's evidence files; a verdict you pass must match it.
 //   factory.mjs route <n>                 models and review lenses from .factory/<n>/intake.md (writes route.json)
 //   factory.mjs gate <n> [--sync]         run the checks on the current branch; --sync merges the base in first
 //   factory.mjs hook                      SubagentStop hook: nudges the builder when the checks fail
 // Uses `gh api` (REST only) and git. Never merges, never pushes to the base branch.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   loadConfig, pickNext, parseState, stateComment, advance, labelChanges,
-  branchName, protectedHits, repoFromRemote, route, parseIntake, repliedSince, isBuilderAgent
+  branchName, protectedHits, repoFromRemote, route, parseIntake, repliedSince, isBuilderAgent,
+  EVIDENCE_STAGES, evidenceVerdict, gateRecord, staleFiles
 } from './lib.mjs'
 
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -52,6 +54,8 @@ const pages = path => {
 }
 
 const me = () => gh(['user']).login
+const jobDir = n => join('.factory', String(n))
+const refuse = msg => { console.error(`refused: ${msg}`); process.exit(1) }
 
 function issueNumber (v) {
   branchName(v) // validates
@@ -102,11 +106,36 @@ switch (cmd) {
     break
   }
   case 'move': {
-    const [num, verdict, ...note] = args
+    const ni = args.indexOf('--note')
+    const note = ni >= 0 ? args.slice(ni + 1) : []
+    const [num, given] = (ni >= 0 ? args.slice(0, ni) : args)
     const n = issueNumber(num)
     const cfg = config()
     const from = parseState(pages(`repos/${r()}/issues/${n}/comments`), me())
+    let verdict = given
+    if (EVIDENCE_STAGES.has(from.stage)) {
+      const dir = jobDir(n)
+      const files = {}
+      for (const f of existsSync(dir) ? readdirSync(dir) : []) files[f] = readFileSync(join(dir, f), 'utf8')
+      const lenses = from.stage === 'review' ? Object.keys(JSON.parse(files['route.json'] ?? '{"reviewers":{}}').reviewers) : []
+      if (from.stage === 'review' && !lenses.length) refuse('route.json is missing: run `factory.mjs route <n>`')
+      const derived = evidenceVerdict(from.stage, files, { round: from.round, head: git('rev-parse', 'HEAD'), lenses })
+      if (given && given !== derived) refuse(`the evidence says "${derived}", not "${given}"`)
+      verdict = derived
+      if (from.stage === 'build' && verdict === 'done') {
+        if (git('status', '--porcelain')) refuse('the branch has uncommitted changes')
+        git('fetch', '-q', 'origin', branchName(n))
+        if (git('rev-parse', 'FETCH_HEAD') !== git('rev-parse', 'HEAD')) refuse(`${branchName(n)} isn't pushed: push it, then move`)
+      }
+    }
+    if (from.stage === 'pr' && verdict === 'done') {
+      const owner = r().split('/')[0]
+      const prs = gh([`repos/${r()}/pulls?state=open&head=${owner}:${branchName(n)}`])
+      if (prs.length !== 1) refuse(`expected one open PR from ${branchName(n)}, found ${prs.length}`)
+    }
+    if (!verdict) refuse(`stage ${from.stage} needs a verdict`)
     const to = advance(from, verdict, cfg)
+    for (const f of staleFiles(to.stage, to.round)) rmSync(join(jobDir(n), f), { force: true })
     const text = `**factory:** ${from.stage} → **${to.stage}** (round ${to.round} of ${cfg.max_rounds})${note.length ? `\n\n${note.join(' ')}` : ''}`
     gh([`repos/${r()}/issues/${n}/comments`, '--input', '-'], JSON.stringify({ body: stateComment(to, text) }))
     const { add, remove } = labelChanges(to.stage, cfg)
@@ -155,25 +184,28 @@ switch (cmd) {
         git('merge', '--no-edit', 'FETCH_HEAD')
       } catch (e) {
         try { git('merge', '--abort') } catch { /* nothing to abort */ }
+        mkdirSync(jobDir(n), { recursive: true })
+        writeFileSync(join(jobDir(n), 'gate.log'), gateRecord({ commit: git('rev-parse', 'HEAD'), exit: 98, synced: true, checks: cfg.checks }) + `\nMerge conflict with ${cfg.base_branch}:\n${String(e.stdout || '')}${String(e.stderr || e.message)}\n`)
         console.log(`FAIL: ${branch} conflicts with ${cfg.base_branch}. ${String(e.stderr || e.message).trim().split('\n')[0]}`)
         process.exit(1)
       }
     }
     const changed = git('diff', '--name-only', 'FETCH_HEAD...HEAD').split('\n').filter(Boolean)
     const hits = protectedHits(changed, cfg)
-    const log = join(mkdtempSync(join(tmpdir(), `factory-${n}-`)), 'gate.log')
+    mkdirSync(jobDir(n), { recursive: true })
+    const log = join(jobDir(n), 'gate.log')
     if (hits.length) {
-      writeFileSync(log, `Protected files changed:\n${hits.join('\n')}\n`)
+      writeFileSync(log, gateRecord({ commit: git('rev-parse', 'HEAD'), exit: 99, synced: sync, checks: cfg.checks }) + `\nProtected files changed:\n${hits.join('\n')}\n`)
       console.log(`FAIL: protected files changed (${hits.join(', ')}). Log: ${log}`)
       process.exit(1)
     }
     const commit = git('rev-parse', 'HEAD')
     const run = spawnSync('bash', ['-c', cfg.checks], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-    writeFileSync(log, `COMMIT: ${commit}\n$ ${cfg.checks}\nexit ${run.status}\n\n${run.stdout}\n${run.stderr}`)
+    writeFileSync(log, gateRecord({ commit, exit: run.status ?? 1, synced: sync, checks: cfg.checks }) + `\n$ ${cfg.checks}\n${run.stdout}\n${run.stderr}`)
     console.log(`${run.status === 0 ? 'PASS' : 'FAIL'}: \`${cfg.checks}\` exited ${run.status} on ${commit.slice(0, 7)}${sync ? ` (synced with ${cfg.base_branch})` : ''}. Log: ${log}`)
     process.exit(run.status === 0 ? 0 : 1)
   }
   default:
-    console.error('usage: factory.mjs config | labels | next | state <n> | move <n> <verdict> [note] | route <n> | gate <n> [--sync] | hook')
+    console.error('usage: factory.mjs config | labels | next | state <n> | move <n> [verdict] [--note text] | route <n> | gate <n> [--sync] | hook')
     process.exit(2)
 }

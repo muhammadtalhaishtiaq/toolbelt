@@ -1,6 +1,6 @@
 {
   "name": "factory",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Turns GitHub issues labeled `factory` into reviewed pull requests: intake, check plan, test-first build, scripted gate, independent verifier, review and fix rounds. Runs in the cloud on a schedule or locally on demand. The human always merges.",
   "author": {
     "name": "Talha Ishtiaq",

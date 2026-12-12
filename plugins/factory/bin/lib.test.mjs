@@ -177,3 +177,64 @@ test('isBuilderAgent matches the builder from the plugin or the repo', () => {
   assert.ok(!isBuilderAgent('verifier'))
   assert.ok(!isBuilderAgent(undefined))
 })
+
+// ---- v0.3: verdicts come from evidence files, not from the orchestrator ----
+import { evidenceVerdict, gateRecord, parseGateRecord, EVIDENCE_STAGES, staleFiles } from './lib.mjs'
+
+const ctx = { round: 2, head: 'abc123', lenses: ['code', 'security'] }
+const files = extra => ({ ...extra })
+
+test('evidence stages are the ones an agent or the gate decides', () => {
+  assert.deepEqual([...EVIDENCE_STAGES].sort(), ['build', 'gate', 'intake', 'plan', 'review', 'verify'])
+})
+
+test('intake, plan, build and verify verdicts come from the first line of their file', () => {
+  assert.equal(evidenceVerdict('intake', files({ 'intake.md': 'DECISION: ASK\nRISK: low\nSURFACES: none\n' }), ctx), 'ask')
+  assert.equal(evidenceVerdict('plan', files({ 'check-plan.md': 'PLAN: READY\n## Summary' }), ctx), 'done')
+  assert.equal(evidenceVerdict('plan', files({ 'check-plan.md': 'PLAN: BLOCKED\n' }), ctx), 'ask')
+  assert.equal(evidenceVerdict('build', files({ 'build.md': 'STATUS: BLOCKED\n' }), ctx), 'blocked')
+  assert.equal(evidenceVerdict('verify', files({ 'verify-2.md': 'VERDICT: FAIL\n' }), ctx), 'fail')
+})
+
+test('a missing file or a malformed first line is refused', () => {
+  assert.throws(() => evidenceVerdict('verify', files({ 'verify-1.md': 'VERDICT: PASS' }), ctx), /verify-2\.md/)
+  assert.throws(() => evidenceVerdict('build', files({ 'build.md': 'Looks good to me!' }), ctx), /build\.md/)
+})
+
+test('review passes only when every routed lens passed this round', () => {
+  const pass = { 'review-code-2.md': 'VERDICT: PASS\n', 'review-security-2.md': 'VERDICT: PASS\n' }
+  const synced = { 'gate.log': gateRecord({ commit: 'abc123', exit: 0, synced: true, checks: 'npm test' }) }
+  assert.equal(evidenceVerdict('review', { ...pass, ...synced }, ctx), 'pass')
+  assert.equal(evidenceVerdict('review', { ...pass, 'review-security-2.md': 'VERDICT: CHANGES\n', ...synced }, ctx), 'changes')
+  assert.throws(() => evidenceVerdict('review', { 'review-code-2.md': 'VERDICT: PASS\n', ...synced }, ctx), /security/)
+})
+
+test('review cannot pass without a synced green gate on the same commit', () => {
+  const pass = { 'review-code-2.md': 'VERDICT: PASS\n', 'review-security-2.md': 'VERDICT: PASS\n' }
+  assert.throws(() => evidenceVerdict('review', pass, ctx), /--sync/)
+  const notSynced = { 'gate.log': gateRecord({ commit: 'abc123', exit: 0, synced: false, checks: 'x' }) }
+  assert.throws(() => evidenceVerdict('review', { ...pass, ...notSynced }, ctx), /--sync/)
+  const red = { 'gate.log': gateRecord({ commit: 'abc123', exit: 1, synced: true, checks: 'x' }) }
+  assert.equal(evidenceVerdict('review', { ...pass, ...red }, ctx), 'changes')
+})
+
+test('gate verdict needs a record for the current commit', () => {
+  const rec = c => ({ 'gate.log': gateRecord({ commit: c, exit: 0, synced: false, checks: 'npm test' }) })
+  assert.equal(evidenceVerdict('gate', rec('abc123'), ctx), 'pass')
+  assert.throws(() => evidenceVerdict('gate', rec('old999'), ctx), /another commit/)
+  assert.equal(evidenceVerdict('gate', { 'gate.log': gateRecord({ commit: 'abc123', exit: 2, synced: false, checks: 'x' }) }, ctx), 'fail')
+})
+
+test('gateRecord round-trips', () => {
+  const r = parseGateRecord(gateRecord({ commit: 'abc', exit: 0, synced: true, checks: 'npm test', protectedHits: [] }) + '\nlog...')
+  assert.deepEqual(r, { commit: 'abc', exit: 0, synced: true })
+  assert.equal(parseGateRecord('random text'), null)
+})
+
+test('entering a step clears the evidence a crashed agent could leave stale', () => {
+  assert.deepEqual(staleFiles('intake', 0), ['intake.md'])
+  assert.deepEqual(staleFiles('build', 2), ['build.md'])
+  assert.deepEqual(staleFiles('gate', 2), ['gate.log'])
+  assert.deepEqual(staleFiles('verify', 2), ['verify-2.md'])
+  assert.deepEqual(staleFiles('ready', 2), [])
+})

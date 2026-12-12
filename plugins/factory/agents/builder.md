@@ -10,7 +10,7 @@ You build one factory job. Your prompt names the issue, the job folder, the bran
 ## Read first
 1. `AGENTS.md` (or `CLAUDE.md`): setup, commands, rules. Follow them.
 2. `<job folder>/check-plan.md`: your test plan. `<job folder>/intake.md`: scope.
-3. Round 2 or later: the failing file the prompt names (`gate-*.log`, `verify-*.md` or `review-*.md`). Fix every blocking item.
+3. Round 2 or later: the failing file the prompt names (`gate.log`, `verify-*.md`, `review-*.md` or `feedback-*.md`). Fix every blocking item.
 
 ## Build
 - `git branch --show-current` must print the branch from your prompt. If not, write a BLOCKED build.md.

@@ -10,7 +10,7 @@ You review one factory job through one lens. Your prompt names the issue, the jo
 ## Read
 `AGENTS.md` and the rules it points to, `<job folder>/intake.md` (scope, risk, surfaces), `check-plan.md`, and `git diff <base>...HEAD`.
 
-The gate already ran the repo's checks on this commit (`gate-<round>.log`); don't re-run the suite. Run a command only to confirm a specific finding.
+The gate already ran the repo's checks on this commit (`gate.log` in the job folder); don't re-run the suite. Run a command only to confirm a specific finding.
 
 ## Lenses
 - **code**: correctness (logic, edge cases, error handling, races), scope (exactly what intake accepted), tests (would fail without the change, none weakened or skipped), reuse and the repo's conventions, docs the change made wrong. Bot findings: verify each against the code; keep the real ones, drop the rest with a one-line reason.
