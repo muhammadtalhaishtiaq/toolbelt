@@ -141,6 +141,3 @@ Tests: `node --test plugins/factory/bin/*.test.mjs`
 
 forge is for hands-on work in a chat (start, spec, build, ship). factory is the unattended queue runner. factory borrows forge's ideas (evidence before claims, test first, bounded loops, validate findings before acting) and installs on its own. Using both in one repo is fine: forge's guard hooks then also protect factory runs. Evals are next.
 
-## Credits
-
-The loop shape (issue queue, intake that rates risk, model routing, scripted gate before review and again before hand-off, a builder stop hook, PR per issue) was inspired by ZazenCodes' software factory for Claude Code. No code was copied from it: that repo is GPLv3 and this one is MIT.
