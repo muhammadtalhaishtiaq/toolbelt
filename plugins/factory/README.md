@@ -2,7 +2,35 @@
 
 Turns GitHub issues into reviewed pull requests with Claude Code, in the cloud on a schedule or on your own machine when you ask. You stay the one who merges.
 
-> Status: design, 2026-12-12. Nothing here runs yet. The skill, agents and scripts land in the next PRs, built test first.
+> Status: first version, 2026-12-12. Not yet run end to end on a real repo; Mote is the first.
+
+## Install
+
+```
+/plugin install factory --marketplace muhammadtalhaishtiaq/toolbelt
+```
+
+So cloud sessions and scheduled tasks load it too, add this to the repo's `.claude/settings.json`:
+
+```json
+{
+  "extraKnownMarketplaces": { "toolbelt": { "source": { "source": "github", "repo": "muhammadtalhaishtiaq/toolbelt" } } },
+  "enabledPlugins": { "factory@toolbelt": true }
+}
+```
+
+Then run `/factory setup` once in the repo.
+
+## Commands
+
+| Command | What |
+|---|---|
+| `/factory setup` | Writes `.claude/factory.json`, creates the labels, checks that the repo's checks pass. |
+| `/factory run` | Works the next job (resumes one in progress first), up to `jobs_per_run`. |
+| `/factory run 12` | Works issue #12 now. |
+| `/factory status` | One line per job and where it rests. |
+
+For the automatic version, create a Claude Code scheduled cloud task on the repo whose prompt is `/factory run`. Runs count against your Claude plan's usage, so start with one or two runs a day.
 
 ## How it flows
 
@@ -49,16 +77,29 @@ Cloud containers are thrown away after each run, so the factory keeps nothing im
 | File | What |
 |---|---|
 | `AGENTS.md` or `CLAUDE.md` | How to install, run checks, and where the baselines (PRD, design, decisions) are. The agents read it; nothing repo-specific lives in the plugin. |
-| `.claude/factory.json` | Labels, checks command, base branch, `protected_paths`, max rounds, jobs per run. |
+| `.claude/factory.json` | Checks command, base branch, `protected_paths`, max rounds, jobs per run, labels. Read from the base branch, so a job can't change its own rules. |
 | `.claude/settings.json` | Enables this plugin from the `toolbelt` marketplace, so cloud sessions load it too. |
 
 ## Where the project lives
 
 GitHub is the whole project hub: docs (PRD, ERD in Mermaid, design, decisions) in `docs/`, phases as Milestones, tasks as issues with sub-issues and acceptance-criteria checklists, a GitHub Projects board as the view, CI and proof on every PR.
 
+## What's inside
+
+```
+skills/factory/SKILL.md   the orchestrator (/factory run, status, setup)
+agents/                   intake, planner, builder, verifier, reviewer (a repo's own .claude/agents/<role>.md wins)
+bin/lib.mjs               pure logic: picking, state machine, labels, protected paths (tested)
+bin/factory.mjs           CLI: config, labels, next, state, move, gate (gh api REST + git)
+templates/factory.json    starting config
+docs/flow/                the animated maps and their source
+```
+
+Tests: `node --test plugins/factory/bin/*.test.mjs`
+
 ## How it relates to forge
 
-forge is for hands-on work in a chat (start, spec, build, ship). factory is the unattended queue runner. factory reuses forge's ideas (evidence gates, guard hooks, Definition of Done, anti-slop, evals) and has its own copy of what it needs, so each plugin installs on its own.
+forge is for hands-on work in a chat (start, spec, build, ship). factory is the unattended queue runner. factory borrows forge's ideas (evidence before claims, test first, bounded loops, validate findings before acting) and installs on its own. Using both in one repo is fine: forge's guard hooks then also protect factory runs. A factory guard hook and evals are next.
 
 ## Credits
 

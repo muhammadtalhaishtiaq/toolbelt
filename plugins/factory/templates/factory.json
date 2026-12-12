@@ -1,0 +1,7 @@
+{
+  "checks": "npm run check",
+  "base_branch": "main",
+  "max_rounds": 3,
+  "jobs_per_run": 1,
+  "protected_paths": [".github/workflows/"]
+}

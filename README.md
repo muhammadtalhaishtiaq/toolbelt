@@ -10,6 +10,7 @@ Nothing here is trying to be a polished product. It's the stuff I actually reach
 |---|---|
 | [`plugins/seed`](./plugins/seed) | Generate ideas and test them on a simulated crowd; go/pivot/kill verdict, `IDEA-BRIEF.md` + visual `IDEA-BOARD.html`. |
 | [`plugins/forge`](./plugins/forge) | Project lifecycle for Claude Code: router for vague requests, evidence-based gates, review agents, build loops, security baseline, anti-slop UI lane. |
+| [`plugins/factory`](./plugins/factory) | Software factory: GitHub issues labeled `factory` become reviewed PRs, in the cloud on a schedule or locally. You merge. |
 | [`plugins/reel`](./plugins/reel) | Demo films from one command: story, playable board, 2× captures, AI voice, licensed music, QA, publish kit. |
 | [`tools/md-reader`](./tools/md-reader) | Single-file HTML markdown reader & editor — open, edit, highlight, and export `.md` files with zero installs. Works offline, just open the file in a browser. |
 | [`plugins/eli5`](./plugins/eli5) | ELI5 picture-explainer skill for Claude Code and Codex. |
