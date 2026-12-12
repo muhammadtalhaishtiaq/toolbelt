@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   loadConfig, pickNext, parseState, stateComment, advance, labelChanges,
-  branchName, protectedHits, repoFromRemote
+  branchName, protectedHits, repoFromRemote, missingChanges
 } from './lib.mjs'
 
 const cfg = loadConfig({ checks: 'npm run check' })
@@ -245,4 +245,19 @@ test('a rework restarts at round 1, so every old round verdict is cleared', () =
   const all = ['issue.md', 'intake.md', 'route.json', 'check-plan.md', 'build.md', 'gate.log', 'verify-1.md', 'review-code-1.md', 'review-security-3.md', 'feedback-1.md']
   assert.deepEqual(staleFiles('build', 1, all, { rework: true }).sort(),
     ['build.md', 'gate.log', 'review-code-1.md', 'review-security-3.md', 'verify-1.md'])
+})
+
+test('loadConfig accepts must_change as a list and defaults it to empty', () => {
+  assert.deepEqual(cfg.must_change, [])
+  assert.deepEqual(loadConfig({ checks: 'x', must_change: ['docs/STATUS.md'] }).must_change, ['docs/STATUS.md'])
+  assert.throws(() => loadConfig({ checks: 'x', must_change: 'docs/STATUS.md' }), /must_change/)
+  assert.throws(() => loadConfig({ checks: 'x', must_change: [''] }), /must_change/)
+})
+
+test('missingChanges lists required files or folders the branch did not change', () => {
+  const c = loadConfig({ checks: 'x', must_change: ['docs/STATUS.md', 'docs/decisions/'] })
+  assert.deepEqual(missingChanges(['src/a.ts'], c), ['docs/STATUS.md', 'docs/decisions/'])
+  assert.deepEqual(missingChanges(['docs/STATUS.md', 'docs/decisions/2026-12-12.md'], c), [])
+  assert.deepEqual(missingChanges(['docs/STATUS.md.bak', 'docs/decisions-old.md'], c), ['docs/STATUS.md', 'docs/decisions/'])
+  assert.deepEqual(missingChanges(['src/a.ts'], cfg), [])
 })

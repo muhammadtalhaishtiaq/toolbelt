@@ -8,6 +8,7 @@ const DEFAULTS = {
   max_rounds: 3,
   jobs_per_run: 1,
   protected_paths: [],
+  must_change: [],
   labels: {
     queue: 'factory',
     building: 'factory:building',
@@ -50,6 +51,7 @@ export function loadConfig (raw) {
   }
   if (!Array.isArray(c.protected_paths)) throw new Error(`${CONFIG_PATH}: "protected_paths" must be a list`)
   c.protected_paths = [...new Set([...c.protected_paths, CONFIG_PATH])]
+  if (!Array.isArray(c.must_change) || c.must_change.some(p => typeof p !== 'string' || !p.trim())) throw new Error(`${CONFIG_PATH}: "must_change" must be a list of paths every job must change (for example docs/STATUS.md)`)
   return c
 }
 
@@ -139,6 +141,12 @@ export function branchName (number) {
 // A path ending in "/" protects the whole folder; anything else is an exact file.
 export function protectedHits (changed, cfg) {
   return changed.filter(f => cfg.protected_paths.some(p => p.endsWith('/') ? f.startsWith(p) : f === p))
+}
+
+// Paths every job branch must change (a trailing "/" means anything under that folder).
+export function missingChanges (changed, cfg) {
+  const hit = p => changed.some(f => p.endsWith('/') ? f.startsWith(p) : f === p)
+  return cfg.must_change.filter(p => !hit(p))
 }
 
 export function repoFromRemote (url) {

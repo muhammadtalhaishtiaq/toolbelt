@@ -16,7 +16,7 @@ import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync, rmSync
 import { join } from 'node:path'
 import {
   loadConfig, pickNext, parseState, stateComment, advance, labelChanges,
-  branchName, protectedHits, repoFromRemote, route, parseIntake, repliedSince, isBuilderAgent,
+  branchName, protectedHits, missingChanges, repoFromRemote, route, parseIntake, repliedSince, isBuilderAgent,
   EVIDENCE_STAGES, evidenceVerdict, gateRecord, staleFiles
 } from './lib.mjs'
 
@@ -207,6 +207,12 @@ switch (cmd) {
     if (hits.length) {
       writeFileSync(log, gateRecord({ commit: git('rev-parse', 'HEAD'), exit: 99, synced: sync, checks: cfg.checks }) + `\nProtected files changed:\n${hits.join('\n')}\n`)
       console.log(`FAIL: protected files changed (${hits.join(', ')}). Log: ${log}`)
+      process.exit(1)
+    }
+    const missing = missingChanges(changed, cfg)
+    if (missing.length) {
+      writeFileSync(log, gateRecord({ commit: git('rev-parse', 'HEAD'), exit: 97, synced: sync, checks: cfg.checks }) + `\nRequired files not changed (must_change):\n${missing.join('\n')}\n`)
+      console.log(`FAIL: the branch must also change ${missing.join(', ')} (must_change in ${'.claude/factory.json'}). Log: ${log}`)
       process.exit(1)
     }
     const commit = git('rev-parse', 'HEAD')
