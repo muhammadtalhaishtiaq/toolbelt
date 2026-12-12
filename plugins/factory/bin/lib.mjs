@@ -252,6 +252,17 @@ export function evidenceVerdict (stage, files, { round, head, lenses }) {
 }
 
 // Files to delete when a job enters a stage, so a verdict can only come from this run of the step.
-export function staleFiles (stage, round) {
-  return { intake: ['intake.md'], plan: ['check-plan.md'], build: ['build.md'], gate: ['gate.log'], verify: [`verify-${round}.md`] }[stage] ?? []
+// A rework restarts at round 1, so every earlier round's verdicts go too.
+export function staleFiles (stage, round, existing, { rework = false } = {}) {
+  const roundFile = new RegExp(`^(verify|review-[a-z]+)-${round}\\.md$`)
+  const anyRound = /^(verify|review-[a-z]+)-\d+\.md$/
+  return existing.filter(f => {
+    if (rework && (f === 'build.md' || f === 'gate.log' || anyRound.test(f))) return true
+    if (stage === 'intake') return f === 'intake.md' || f === 'route.json'
+    if (stage === 'plan') return f === 'check-plan.md'
+    if (stage === 'build') return f === 'build.md'
+    if (stage === 'gate') return f === 'gate.log'
+    if (stage === 'verify' || stage === 'review') return roundFile.test(f) && f.startsWith(stage === 'verify' ? 'verify-' : 'review-')
+    return false
+  })
 }

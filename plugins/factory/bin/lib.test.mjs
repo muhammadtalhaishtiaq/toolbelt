@@ -232,9 +232,17 @@ test('gateRecord round-trips', () => {
 })
 
 test('entering a step clears the evidence a crashed agent could leave stale', () => {
-  assert.deepEqual(staleFiles('intake', 0), ['intake.md'])
-  assert.deepEqual(staleFiles('build', 2), ['build.md'])
-  assert.deepEqual(staleFiles('gate', 2), ['gate.log'])
-  assert.deepEqual(staleFiles('verify', 2), ['verify-2.md'])
-  assert.deepEqual(staleFiles('ready', 2), [])
+  const all = ['issue.md', 'intake.md', 'route.json', 'check-plan.md', 'build.md', 'gate.log', 'verify-1.md', 'verify-2.md', 'review-code-1.md', 'review-ui-2.md', 'feedback-1.md']
+  assert.deepEqual(staleFiles('intake', 0, all), ['intake.md', 'route.json'])
+  assert.deepEqual(staleFiles('build', 2, all), ['build.md'])
+  assert.deepEqual(staleFiles('gate', 2, all), ['gate.log'])
+  assert.deepEqual(staleFiles('verify', 2, all), ['verify-2.md'])
+  assert.deepEqual(staleFiles('review', 2, all), ['review-ui-2.md'])
+  assert.deepEqual(staleFiles('ready', 2, all), [])
+})
+
+test('a rework restarts at round 1, so every old round verdict is cleared', () => {
+  const all = ['issue.md', 'intake.md', 'route.json', 'check-plan.md', 'build.md', 'gate.log', 'verify-1.md', 'review-code-1.md', 'review-security-3.md', 'feedback-1.md']
+  assert.deepEqual(staleFiles('build', 1, all, { rework: true }).sort(),
+    ['build.md', 'gate.log', 'review-code-1.md', 'review-security-3.md', 'verify-1.md'])
 })

@@ -134,8 +134,10 @@ switch (cmd) {
       if (prs.length !== 1) refuse(`expected one open PR from ${branchName(n)}, found ${prs.length}`)
     }
     if (!verdict) refuse(`stage ${from.stage} needs a verdict`)
+    if (from.stage === 'intake' && verdict === 'accept' && !existsSync(join(jobDir(n), 'route.json'))) refuse('run `factory.mjs route <n>` before accepting, so the job has its models and review lenses')
     const to = advance(from, verdict, cfg)
-    for (const f of staleFiles(to.stage, to.round)) rmSync(join(jobDir(n), f), { force: true })
+    const existing = existsSync(jobDir(n)) ? readdirSync(jobDir(n)) : []
+    for (const f of staleFiles(to.stage, to.round, existing, { rework: verdict === 'rework' })) rmSync(join(jobDir(n), f), { force: true })
     const text = `**factory:** ${from.stage} → **${to.stage}** (round ${to.round} of ${cfg.max_rounds})${note.length ? `\n\n${note.join(' ')}` : ''}`
     gh([`repos/${r()}/issues/${n}/comments`, '--input', '-'], JSON.stringify({ body: stateComment(to, text) }))
     const { add, remove } = labelChanges(to.stage, cfg)
@@ -190,7 +192,15 @@ switch (cmd) {
         process.exit(1)
       }
     }
-    const changed = git('diff', '--name-only', 'FETCH_HEAD...HEAD').split('\n').filter(Boolean)
+    let changed
+    try {
+      changed = git('diff', '--name-only', 'FETCH_HEAD...HEAD')
+    } catch {
+      // Shallow clones (common in cloud containers) may lack the merge base: fetch more history once.
+      git('fetch', '-q', '--unshallow', 'origin', cfg.base_branch)
+      changed = git('diff', '--name-only', 'FETCH_HEAD...HEAD')
+    }
+    changed = changed.split('\n').filter(Boolean)
     const hits = protectedHits(changed, cfg)
     mkdirSync(jobDir(n), { recursive: true })
     const log = join(jobDir(n), 'gate.log')
