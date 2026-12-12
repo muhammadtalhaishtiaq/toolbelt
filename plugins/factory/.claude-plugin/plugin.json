@@ -1,10 +1,20 @@
 {
   "name": "factory",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Turns GitHub issues labeled `factory` into reviewed pull requests: intake, check plan, test-first build, scripted gate, independent verifier, review and fix rounds. Runs in the cloud on a schedule or locally on demand. The human always merges.",
-  "author": { "name": "Talha Ishtiaq", "url": "https://github.com/muhammadtalhaishtiaq" },
+  "author": {
+    "name": "Talha Ishtiaq",
+    "url": "https://github.com/muhammadtalhaishtiaq"
+  },
   "homepage": "https://github.com/muhammadtalhaishtiaq/toolbelt/tree/main/plugins/factory",
   "repository": "https://github.com/muhammadtalhaishtiaq/toolbelt",
   "license": "MIT",
-  "keywords": ["factory", "github-issues", "tdd", "review", "automation", "scheduled"]
+  "keywords": [
+    "factory",
+    "github-issues",
+    "tdd",
+    "review",
+    "automation",
+    "scheduled"
+  ]
 }

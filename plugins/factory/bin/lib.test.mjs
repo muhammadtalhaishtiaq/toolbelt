@@ -124,3 +124,56 @@ test('repoFromRemote parses https and ssh remotes', () => {
   assert.equal(repoFromRemote('http://local_proxy@127.0.0.1:1234/git/acme/app'), 'acme/app')
   assert.throws(() => repoFromRemote('nonsense'), /remote/)
 })
+
+// ---- v0.2: routing, intake parsing, replies, gate records ----
+import { route, parseIntake, repliedSince, isBuilderAgent } from './lib.mjs'
+
+test('route picks cheap models for low risk and adds lenses by surface', () => {
+  assert.deepEqual(route({ risk: 'low', surfaces: [] }, cfg), {
+    builder: 'sonnet', verifier: 'sonnet', reviewers: { code: 'haiku' }
+  })
+  assert.deepEqual(route({ risk: 'high', surfaces: ['ui', 'data'] }, cfg), {
+    builder: 'opus', verifier: 'opus', reviewers: { code: 'sonnet', ui: 'sonnet', security: 'opus' }
+  })
+  assert.deepEqual(route({ risk: 'medium', surfaces: ['security'] }, cfg).reviewers, { code: 'sonnet', security: 'opus' })
+})
+
+test('route refuses unknown risk or surface', () => {
+  assert.throws(() => route({ risk: 'huge', surfaces: [] }, cfg), /risk/)
+  assert.throws(() => route({ risk: 'low', surfaces: ['blockchain'] }, cfg), /surface/)
+})
+
+test('route follows the repo config', () => {
+  const c = loadConfig({ checks: 'x', models: { builder: { low: 'haiku' } } })
+  assert.equal(route({ risk: 'low', surfaces: [] }, c).builder, 'haiku')
+  assert.equal(route({ risk: 'high', surfaces: [] }, c).builder, 'opus')
+})
+
+test('parseIntake reads the header lines', () => {
+  const text = 'DECISION: ACCEPT\nRISK: medium\nSURFACES: ui, data\n\n## Summary\n- x'
+  assert.deepEqual(parseIntake(text), { decision: 'ACCEPT', risk: 'medium', surfaces: ['ui', 'data'] })
+  assert.deepEqual(parseIntake('DECISION: ASK\nRISK: low\nSURFACES: none\n'), { decision: 'ASK', risk: 'low', surfaces: [] })
+  assert.throws(() => parseIntake('ACCEPT\n'), /DECISION/)
+  assert.throws(() => parseIntake('DECISION: MAYBE\nRISK: low\nSURFACES: none'), /DECISION/)
+})
+
+test('repliedSince is true only after the author or operator answers the last factory comment', () => {
+  const q = { body: stateComment({ stage: 'needs-info', round: 0 }, 'Question?'), user: { login: 'op' } }
+  assert.equal(repliedSince([q], 'alice', 'op'), false)
+  assert.equal(repliedSince([q, { body: 'me too', user: { login: 'bob' } }], 'alice', 'op'), false)
+  assert.equal(repliedSince([q, { body: 'Answer.', user: { login: 'alice' } }], 'alice', 'op'), true)
+  assert.equal(repliedSince([{ body: 'early', user: { login: 'alice' } }, q], 'alice', 'op'), false)
+})
+
+test('advance lets the owner reject a parked job', () => {
+  for (const stage of ['needs-info', 'needs-human', 'ready']) {
+    assert.equal(advance({ stage, round: 1 }, 'reject', cfg).stage, 'rejected')
+  }
+})
+
+test('isBuilderAgent matches the builder from the plugin or the repo', () => {
+  assert.ok(isBuilderAgent('builder'))
+  assert.ok(isBuilderAgent('factory:builder'))
+  assert.ok(!isBuilderAgent('verifier'))
+  assert.ok(!isBuilderAgent(undefined))
+})

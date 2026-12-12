@@ -2,7 +2,7 @@
 
 Turns GitHub issues into reviewed pull requests with Claude Code, in the cloud on a schedule or on your own machine when you ask. You stay the one who merges.
 
-> Status: first version, 2026-12-12. Not yet run end to end on a real repo; Mote is the first.
+> Status: v0.2, 2026-12-12. Not yet run end to end on a real repo; Mote is the first.
 
 ## Install
 
@@ -29,6 +29,7 @@ Then run `/factory setup` once in the repo.
 | `/factory run` | Works the next job (resumes one in progress first), up to `jobs_per_run`. |
 | `/factory run 12` | Works issue #12 now. |
 | `/factory status` | One line per job and where it rests. |
+| `/factory <anything>` | Feedback on a ready PR (runs another round), reject a job, file a task, or ask about a job. |
 
 For the automatic version, create a Claude Code scheduled cloud task on the repo whose prompt is `/factory run`. Runs count against your Claude plan's usage, so start with one or two runs a day.
 
@@ -55,10 +56,22 @@ The GIFs are drawn from [`docs/flow/flow.html`](docs/flow/flow.html). Open it in
 | 5 | Gate: the repo's own checks command; a red gate goes back to the builder | script | gate log |
 | 6 | Verifier: fresh context, re-runs every check, compares with the plan | agent | verdict |
 | 7 | Pull request `Closes #<n>` with the plan and real command output; reviewers run | agent + GitHub | PR |
-| 8 | Fix review findings, at most 3 rounds, then `factory:ready` or `factory:needs-human` | agent | labels, PR comments |
+| 8 | Fix review findings, at most 3 rounds. Before `factory:ready`, merge the latest base in and gate again | agent + script | labels, PR comments |
 | 9 | You merge. The issue closes and the board card moves to Done | you | merged PR |
 
 Every step that can be a script is a script (picking, gating, labels), so it is tested and cheap. Agents only do judgment: intake, planning, building, verifying, reviewing.
+
+## Models: cheapest that does the job
+
+All models share your Claude plan's usage window, and smaller ones use less of it. Intake rates each issue's risk and surfaces, and `factory.mjs route` picks the models:
+
+| | builder | verifier | code review | + `ui` | + `security` or `data` |
+|---|---|---|---|---|---|
+| low | Sonnet | Sonnet | Haiku | UI review, Sonnet | Security review, Opus |
+| medium | Sonnet | Sonnet | Sonnet | UI review, Sonnet | Security review, Opus |
+| high | Opus | Opus | Sonnet | UI review, Sonnet | Security review, Opus |
+
+Intake and the planner run on Sonnet. Override any of it under `models` in `.claude/factory.json`, for example `{"models": {"builder": {"medium": "opus"}}}`.
 
 ## Rules it never breaks
 
@@ -88,9 +101,10 @@ GitHub is the whole project hub: docs (PRD, ERD in Mermaid, design, decisions) i
 
 ```
 skills/factory/SKILL.md   the orchestrator (/factory run, status, setup)
-agents/                   intake, planner, builder, verifier, reviewer (a repo's own .claude/agents/<role>.md wins)
-bin/lib.mjs               pure logic: picking, state machine, labels, protected paths (tested)
-bin/factory.mjs           CLI: config, labels, next, state, move, gate (gh api REST + git)
+agents/                   intake, planner, builder, verifier, reviewer (one lens per spawn: code, security, ui); a repo's own .claude/agents/<role>.md wins
+hooks/hooks.json          SubagentStop: runs the checks when the builder stops, sends it back once if red
+bin/lib.mjs               pure logic: picking, state machine, labels, routing, protected paths (tested)
+bin/factory.mjs           CLI: config, labels, next, state, move, route, gate [--sync], hook (gh api REST + git)
 templates/factory.json    starting config
 docs/flow/                the animated maps and their source
 ```
@@ -99,8 +113,8 @@ Tests: `node --test plugins/factory/bin/*.test.mjs`
 
 ## How it relates to forge
 
-forge is for hands-on work in a chat (start, spec, build, ship). factory is the unattended queue runner. factory borrows forge's ideas (evidence before claims, test first, bounded loops, validate findings before acting) and installs on its own. Using both in one repo is fine: forge's guard hooks then also protect factory runs. A factory guard hook and evals are next.
+forge is for hands-on work in a chat (start, spec, build, ship). factory is the unattended queue runner. factory borrows forge's ideas (evidence before claims, test first, bounded loops, validate findings before acting) and installs on its own. Using both in one repo is fine: forge's guard hooks then also protect factory runs. Evals are next.
 
 ## Credits
 
-The loop shape (issue queue, intake, scripted gate before review, PR per issue) was inspired by ZazenCodes' software factory for Claude Code. No code was copied from it: that repo is GPLv3 and this one is MIT.
+The loop shape (issue queue, intake that rates risk, model routing, scripted gate before review and again before hand-off, a builder stop hook, PR per issue) was inspired by ZazenCodes' software factory for Claude Code. No code was copied from it: that repo is GPLv3 and this one is MIT.

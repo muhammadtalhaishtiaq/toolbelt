@@ -5,7 +5,9 @@
 //   factory.mjs next                      which issue to work on: {"action":"start|resume","number":..} or null
 //   factory.mjs state <n>                 the job's stage and round
 //   factory.mjs move <n> <verdict> [note] advance the job, post the state comment, set the stage label
-//   factory.mjs gate <n>                  run the checks on the current branch; prints PASS or FAIL and a log path
+//   factory.mjs route <n>                 models and review lenses from .factory/<n>/intake.md (writes route.json)
+//   factory.mjs gate <n> [--sync]         run the checks on the current branch; --sync merges the base in first
+//   factory.mjs hook                      SubagentStop hook: nudges the builder when the checks fail
 // Uses `gh api` (REST only) and git. Never merges, never pushes to the base branch.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs'
@@ -13,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   loadConfig, pickNext, parseState, stateComment, advance, labelChanges,
-  branchName, protectedHits, repoFromRemote
+  branchName, protectedHits, repoFromRemote, route, parseIntake, repliedSince, isBuilderAgent
 } from './lib.mjs'
 
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -78,7 +80,19 @@ switch (cmd) {
   case 'next': {
     const cfg = config()
     const issues = pages(`repos/${r()}/issues?state=open&labels=${encodeURIComponent(cfg.labels.queue)}`)
-    console.log(JSON.stringify(pickNext(issues, cfg)))
+    let next = pickNext(issues, cfg)
+    if (next?.action !== 'resume') {
+      // An author who answered a question comes before new work.
+      const op = me()
+      const waiting = issues.filter(i => !i.pull_request && i.labels.some(l => l.name === cfg.labels.needs_info)).sort((a, b) => a.number - b.number)
+      for (const i of waiting) {
+        if (repliedSince(pages(`repos/${r()}/issues/${i.number}/comments`), i.user?.login, op)) {
+          next = { action: 'answered', number: i.number, title: i.title }
+          break
+        }
+      }
+    }
+    console.log(JSON.stringify(next))
     break
   }
   case 'state': {
@@ -103,12 +117,48 @@ switch (cmd) {
     console.log(JSON.stringify({ number: n, ...to }))
     break
   }
+  case 'route': {
+    const n = issueNumber(args[0])
+    const dir = join('.factory', String(n))
+    const routed = route(parseIntake(readFileSync(join(dir, 'intake.md'), 'utf8')), config())
+    writeFileSync(join(dir, 'route.json'), JSON.stringify(routed, null, 2) + '\n')
+    console.log(JSON.stringify(routed))
+    break
+  }
+  case 'hook': {
+    // SubagentStop: only for the builder, only on a factory branch, once per stop.
+    // A nudge: the gate still decides. Fails open on its own errors.
+    try {
+      const ev = JSON.parse(readFileSync(0, 'utf8') || '{}')
+      if (ev.stop_hook_active || !isBuilderAgent(ev.agent_type)) process.exit(0)
+      if (!/^claude\/factory-\d+$/.test(git('branch', '--show-current'))) process.exit(0)
+      const cfg = config()
+      const run = spawnSync('bash', ['-c', cfg.checks], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+      if (run.status !== 0) {
+        const tail = `${run.stdout}\n${run.stderr}`.trim().split('\n').slice(-40).join('\n')
+        console.error(`The checks fail (exit ${run.status}); the gate will reject this build. Fix the cause, or write STATUS: BLOCKED in build.md if you can't.\n\n${tail}`)
+        process.exit(2)
+      }
+    } catch { /* fail open */ }
+    process.exit(0)
+  }
   case 'gate': {
     const n = issueNumber(args[0])
+    const sync = args.includes('--sync')
     const cfg = config()
     const branch = git('branch', '--show-current')
     if (branch !== branchName(n)) { console.log(`FAIL: on ${branch}, expected ${branchName(n)}`); process.exit(1) }
     git('fetch', '-q', '--depth=50', 'origin', cfg.base_branch)
+    if (sync) {
+      // Another PR may have merged since this branch was tested: merge the base in, then gate again.
+      try {
+        git('merge', '--no-edit', 'FETCH_HEAD')
+      } catch (e) {
+        try { git('merge', '--abort') } catch { /* nothing to abort */ }
+        console.log(`FAIL: ${branch} conflicts with ${cfg.base_branch}. ${String(e.stderr || e.message).trim().split('\n')[0]}`)
+        process.exit(1)
+      }
+    }
     const changed = git('diff', '--name-only', 'FETCH_HEAD...HEAD').split('\n').filter(Boolean)
     const hits = protectedHits(changed, cfg)
     const log = join(mkdtempSync(join(tmpdir(), `factory-${n}-`)), 'gate.log')
@@ -117,12 +167,13 @@ switch (cmd) {
       console.log(`FAIL: protected files changed (${hits.join(', ')}). Log: ${log}`)
       process.exit(1)
     }
+    const commit = git('rev-parse', 'HEAD')
     const run = spawnSync('bash', ['-c', cfg.checks], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-    writeFileSync(log, `$ ${cfg.checks}\nexit ${run.status}\n\n${run.stdout}\n${run.stderr}`)
-    console.log(`${run.status === 0 ? 'PASS' : 'FAIL'}: \`${cfg.checks}\` exited ${run.status}. Log: ${log}`)
+    writeFileSync(log, `COMMIT: ${commit}\n$ ${cfg.checks}\nexit ${run.status}\n\n${run.stdout}\n${run.stderr}`)
+    console.log(`${run.status === 0 ? 'PASS' : 'FAIL'}: \`${cfg.checks}\` exited ${run.status} on ${commit.slice(0, 7)}${sync ? ` (synced with ${cfg.base_branch})` : ''}. Log: ${log}`)
     process.exit(run.status === 0 ? 0 : 1)
   }
   default:
-    console.error('usage: factory.mjs config | labels | next | state <n> | move <n> <verdict> [note] | gate <n>')
+    console.error('usage: factory.mjs config | labels | next | state <n> | move <n> <verdict> [note] | route <n> | gate <n> [--sync] | hook')
     process.exit(2)
 }

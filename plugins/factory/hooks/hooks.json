@@ -1,0 +1,8 @@
+{
+  "description": "factory: when the builder subagent stops on a claude/factory-<n> branch, run the repo's checks and send it back if they fail. A nudge only; the gate decides.",
+  "hooks": {
+    "SubagentStop": [
+      { "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/factory.mjs\" hook", "timeout": 600 } ] }
+    ]
+  }
+}

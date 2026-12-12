@@ -18,8 +18,32 @@ const DEFAULTS = {
 }
 const CONFIG_PATH = '.claude/factory.json'
 
+// Cheapest model that does each job well. Risk comes from intake.
+const MODELS = {
+  intake: 'sonnet',
+  planner: 'sonnet',
+  builder: { low: 'sonnet', medium: 'sonnet', high: 'opus' },
+  verifier: { low: 'sonnet', medium: 'sonnet', high: 'opus' },
+  reviewers: {
+    code: { low: 'haiku', medium: 'sonnet', high: 'sonnet' },
+    security: 'opus',
+    ui: 'sonnet'
+  }
+}
+// Which extra review lens each intake surface adds.
+const SURFACE_LENS = { ui: 'ui', security: 'security', data: 'security' }
+const RISKS = ['low', 'medium', 'high']
+
+const isObj = v => v && typeof v === 'object' && !Array.isArray(v)
+function merge (base, over) {
+  if (!isObj(over)) return over === undefined ? base : over
+  const out = { ...base }
+  for (const k of Object.keys(over)) out[k] = isObj(base?.[k]) ? merge(base[k], over[k]) : over[k]
+  return out
+}
+
 export function loadConfig (raw) {
-  const c = { ...DEFAULTS, ...raw, labels: { ...DEFAULTS.labels, ...(raw?.labels ?? {}) } }
+  const c = { ...DEFAULTS, ...raw, labels: { ...DEFAULTS.labels, ...(raw?.labels ?? {}) }, models: merge(MODELS, raw?.models) }
   if (typeof c.checks !== 'string' || !c.checks.trim()) throw new Error(`${CONFIG_PATH}: "checks" must be the command that runs the repo's tests, typecheck and lint`)
   for (const k of ['max_rounds', 'jobs_per_run']) {
     if (!Number.isInteger(c[k]) || c[k] < 1) throw new Error(`${CONFIG_PATH}: "${k}" must be a whole number of 1 or more`)
@@ -70,7 +94,7 @@ export function parseState (comments, author) {
 const RETRY = 'retry'
 const MOVES = {
   new: { start: 'intake' },
-  'needs-info': { start: 'intake' },
+  'needs-info': { start: 'intake', reject: 'rejected' },
   intake: { accept: 'plan', ask: 'needs-info', reject: 'rejected' },
   plan: { done: 'build', ask: 'needs-info' },
   build: { done: 'gate', blocked: 'needs-human' },
@@ -78,8 +102,8 @@ const MOVES = {
   verify: { pass: 'pr', fail: RETRY },
   pr: { done: 'review' },
   review: { pass: 'ready', changes: RETRY },
-  'needs-human': { rework: 'build' },
-  ready: { rework: 'build' }
+  'needs-human': { rework: 'build', reject: 'rejected' },
+  ready: { rework: 'build', reject: 'rejected' }
 }
 export const STAGES = Object.keys(MOVES).concat('rejected')
 
@@ -123,3 +147,44 @@ export function repoFromRemote (url) {
   if (!m) throw new Error(`can't read owner/repo from git remote: ${url}`)
   return `${m[1]}/${m[2]}`
 }
+
+// intake.md starts with header lines: DECISION, RISK, SURFACES.
+export function parseIntake (text) {
+  const h = {}
+  for (const line of text.split('\n')) {
+    if (!line.trim()) break
+    const m = /^([A-Z]+):\s*(.*)$/.exec(line.trim())
+    if (m) h[m[1]] = m[2].trim()
+  }
+  if (!['ACCEPT', 'ASK', 'REJECT'].includes(h.DECISION)) throw new Error('intake.md must start with DECISION: ACCEPT, ASK or REJECT')
+  const surfaces = (h.SURFACES ?? '').split(',').map(x => x.trim()).filter(x => x && x !== 'none')
+  return { decision: h.DECISION, risk: h.RISK, surfaces }
+}
+
+const pick = (v, risk) => typeof v === 'string' ? v : v[risk]
+
+// Risk and surfaces -> the job's models and review lenses.
+export function route ({ risk, surfaces }, cfg) {
+  if (!RISKS.includes(risk)) throw new Error(`unknown risk "${risk}" (want ${RISKS.join(', ')})`)
+  const M = cfg.models
+  const reviewers = { code: pick(M.reviewers.code, risk) }
+  for (const s of surfaces) {
+    const lens = SURFACE_LENS[s]
+    if (!lens) throw new Error(`unknown surface "${s}" (want ${Object.keys(SURFACE_LENS).join(', ')}, none)`)
+    reviewers[lens] = pick(M.reviewers[lens], risk)
+  }
+  return { builder: pick(M.builder, risk), verifier: pick(M.verifier, risk), reviewers }
+}
+
+// After the factory's last state comment, did the issue author or the operator answer?
+export function repliedSince (comments, author, operator) {
+  let asked = false
+  let replied = false
+  for (const c of comments) {
+    const who = c.user?.login
+    if (who === operator && MARKER.test(c.body ?? '')) { asked = true; replied = false } else if (asked && (who === author || who === operator)) replied = true
+  }
+  return replied
+}
+
+export const isBuilderAgent = type => typeof type === 'string' && /(^|:)builder$/.test(type)
