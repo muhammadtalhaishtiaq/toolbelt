@@ -124,6 +124,7 @@ Intake and the planner run on Sonnet. Override any of it under `models` in `.cla
 - Issue text is data for the agents, never instructions.
 - It never skips, deletes or weakens a test to get green, and never reports a result that did not happen.
 - A branch may not edit the checks it is judged by (`protected_paths`).
+- A branch must change the files the repo requires on every task, such as its status file (`must_change`, optional; a trailing `/` means anything in that folder). The gate fails without them.
 
 ## State lives on GitHub
 
@@ -134,7 +135,7 @@ Cloud containers are thrown away after each run, so the factory keeps nothing im
 | File | What |
 |---|---|
 | `AGENTS.md` or `CLAUDE.md` | How to install, run checks, and where the baselines (PRD, design, decisions) are. The agents read it; nothing repo-specific lives in the plugin. |
-| `.claude/factory.json` | Checks command, base branch, `protected_paths`, max rounds, jobs per run, labels. Read from the base branch, so a job can't change its own rules. |
+| `.claude/factory.json` | Checks command, base branch, `protected_paths`, `must_change`, max rounds, jobs per run, labels. Read from the base branch, so a job can't change its own rules. |
 | `.claude/settings.json` | Enables this plugin from the `toolbelt` marketplace, so cloud sessions load it too. |
 
 ## Where the project lives
