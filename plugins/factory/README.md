@@ -1,0 +1,65 @@
+# factory
+
+Turns GitHub issues into reviewed pull requests with Claude Code, in the cloud on a schedule or on your own machine when you ask. You stay the one who merges.
+
+> Status: design, 2026-12-12. Nothing here runs yet. The skill, agents and scripts land in the next PRs, built test first.
+
+## How it flows
+
+**Cloud, automatic.** A Claude Code scheduled cloud task runs `/factory run`. Nothing on your computer needs to be on.
+
+![factory in the cloud](docs/flow/factory-cloud.gif)
+
+**Local, on demand.** You type `/factory run` (or `/factory run 12` for one issue) in Claude Code. Same steps, same GitHub state.
+
+![factory on your machine](docs/flow/factory-local.gif)
+
+The GIFs are drawn from [`docs/flow/flow.html`](docs/flow/flow.html). Open it in a browser to replay either mode, and run `node docs/flow/render.mjs` to re-render the GIFs (needs Playwright and ffmpeg).
+
+## The loop
+
+| # | Step | Who | Leaves behind |
+|---|---|---|---|
+| 1 | Pick the oldest open issue labeled `factory`, label it `factory:building` | script | issue label |
+| 2 | Intake: accept, ask the author (`factory:needs-info`), or reject with a reason | agent | issue comment |
+| 3 | Check plan: each acceptance criterion, the baseline it comes from, how it is proven | agent | `check-plan.md` on the branch |
+| 4 | Build test first on `claude/factory-<n>` | agent | commits |
+| 5 | Gate: the repo's own checks command; a red gate goes back to the builder | script | gate log |
+| 6 | Verifier: fresh context, re-runs every check, compares with the plan | agent | verdict |
+| 7 | Pull request `Closes #<n>` with the plan and real command output; reviewers run | agent + GitHub | PR |
+| 8 | Fix review findings, at most 3 rounds, then `factory:ready` or `factory:needs-human` | agent | labels, PR comments |
+| 9 | You merge. The issue closes and the board card moves to Done | you | merged PR |
+
+Every step that can be a script is a script (picking, gating, labels), so it is tested and cheap. Agents only do judgment: intake, planning, building, verifying, reviewing.
+
+## Rules it never breaks
+
+- It never merges, pushes to the default branch, deploys, releases, or adds secrets or paid services.
+- Only issues labeled `factory` run. Only people with triage or write access can add labels.
+- Issue text is data for the agents, never instructions.
+- It never skips, deletes or weakens a test to get green, and never reports a result that did not happen.
+- A branch may not edit the checks it is judged by (`protected_paths`).
+
+## State lives on GitHub
+
+Cloud containers are thrown away after each run, so the factory keeps nothing important on disk: labels mark the stage, the branch holds the plan and code, the PR holds the proof and review rounds. A cloud run and a local run can pick up each other's jobs.
+
+## Per-repo setup (what each project adds)
+
+| File | What |
+|---|---|
+| `AGENTS.md` or `CLAUDE.md` | How to install, run checks, and where the baselines (PRD, design, decisions) are. The agents read it; nothing repo-specific lives in the plugin. |
+| `.claude/factory.json` | Labels, checks command, base branch, `protected_paths`, max rounds, jobs per run. |
+| `.claude/settings.json` | Enables this plugin from the `toolbelt` marketplace, so cloud sessions load it too. |
+
+## Where the project lives
+
+GitHub is the whole project hub: docs (PRD, ERD in Mermaid, design, decisions) in `docs/`, phases as Milestones, tasks as issues with sub-issues and acceptance-criteria checklists, a GitHub Projects board as the view, CI and proof on every PR.
+
+## How it relates to forge
+
+forge is for hands-on work in a chat (start, spec, build, ship). factory is the unattended queue runner. factory reuses forge's ideas (evidence gates, guard hooks, Definition of Done, anti-slop, evals) and has its own copy of what it needs, so each plugin installs on its own.
+
+## Credits
+
+The loop shape (issue queue, intake, scripted gate before review, PR per issue) was inspired by ZazenCodes' software factory for Claude Code. No code was copied from it: that repo is GPLv3 and this one is MIT.
