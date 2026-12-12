@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "toolbelt",
-  "description": "Talha's own Claude Code plugins: test an idea (seed), build it right (forge), film it (reel).",
+  "description": "Talha's own Claude Code plugins: test an idea (seed), build it right (forge), film it (reel), run it on autopilot (factory).",
   "owner": {
     "name": "Talha Ishtiaq",
     "url": "https://github.com/muhammadtalhaishtiaq"
@@ -30,6 +30,12 @@
       "source": "./plugins/eli5",
       "description": "Explain any topic like I'm five with a self-contained HTML picture explainer.",
       "category": "productivity"
+    },
+    {
+      "name": "factory",
+      "source": "./plugins/factory",
+      "description": "Turns GitHub issues labeled `factory` into reviewed PRs, in the cloud on a schedule or locally; the human always merges.",
+      "category": "development"
     }
   ]
 }

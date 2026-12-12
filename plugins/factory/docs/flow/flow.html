@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>factory: how a task flows</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --paper: #f7f5f0; --ink: #1d1f22; --muted: #6b6f76; --line: #d9d5cc;
+    --node: #ffffff; --teal: #0f766e; --teal-soft: #d7efec;
+    --amber: #b45309; --amber-soft: #fbead2; --red: #b42318; --red-soft: #fde2df;
+    --green: #15803d; --green-soft: #dcf3e2;
+  }
+  html, body { margin: 0; background: var(--paper); font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: var(--ink); }
+  #stage { width: 1200px; height: 675px; display: block; }
+  .controls { font-size: 14px; padding: 8px 16px; color: var(--muted); }
+  .controls button { font: inherit; padding: 6px 12px; margin-right: 6px; border: 1px solid var(--line); background: #fff; border-radius: 6px; cursor: pointer; }
+  .controls button[aria-pressed="true"] { border-color: var(--teal); color: var(--teal); }
+  body.capture .controls { display: none; }
+</style>
+</head>
+<body>
+<svg id="stage" viewBox="0 0 1200 675" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Animated map of how the factory turns a GitHub issue into a pull request"></svg>
+<div class="controls">
+  <button data-mode="cloud">Cloud, automatic</button>
+  <button data-mode="local">Local, on demand</button>
+  <span>Open with <code>?mode=cloud</code> or <code>?mode=local</code>. The GIFs are rendered from this file by <code>render.mjs</code>.</span>
+</div>
+<script>
+// One timeline, two ways in. Everything is drawn from render(t), so the
+// GIF renderer can step through time frame by frame.
+const NS = 'http://www.w3.org/2000/svg'
+const svg = document.getElementById('stage')
+const params = new URLSearchParams(location.search)
+let mode = params.get('mode') === 'local' ? 'local' : 'cloud'
+
+const MODES = {
+  cloud: {
+    title: 'Cloud, automatic',
+    trigger: ['Scheduled cloud task', 'runs /factory run', 'e.g. every 3 hours'],
+    where: 'Runs in a fresh Claude Code cloud container. Nothing on your computer needs to be on.',
+    first: 'The schedule fires. A cloud session clones the repo and starts /factory run.'
+  },
+  local: {
+    title: 'Local, on demand',
+    trigger: ['You type in Claude Code', '/factory run', 'or /factory run 12'],
+    where: 'Runs on your computer in a git worktree. Same steps, same GitHub state as the cloud.',
+    first: 'You run /factory run in Claude Code on your own machine.'
+  }
+}
+
+// Pipeline nodes: row 1 left to right, row 2 right to left.
+const NODES = {
+  pick:    { x: 360, y: 190, n: '1', label: 'Pick issue',      sub: 'next `factory` label' },
+  intake:  { x: 560, y: 190, n: '2', label: 'Intake',          sub: 'accept / ask / reject' },
+  plan:    { x: 760, y: 190, n: '3', label: 'Check plan',      sub: 'reads AGENTS.md' },
+  build:   { x: 960, y: 190, n: '4', label: 'Build',           sub: 'test first, claude/ branch' },
+  gate:    { x: 960, y: 370, n: '5', label: 'Gate',            sub: "repo's own checks" },
+  verify:  { x: 760, y: 370, n: '6', label: 'Verifier',        sub: 'fresh eyes, re-runs all' },
+  pr:      { x: 560, y: 370, n: '7', label: 'PR + review',     sub: 'Closes #12, proof pack' },
+  ready:   { x: 360, y: 370, n: '8', label: 'Ready for you',   sub: 'label factory:ready' },
+  merge:   { x: 360, y: 520, n: '9', label: 'You merge',       sub: 'only you merge' }
+}
+const TRIGGER = { x: 140, y: 190 }
+
+// Board columns on GitHub Projects.
+const COLS = ['Todo', 'Building', 'Needs you', 'Done']
+
+// Beats: where the token is, what the caption says, which board column.
+function beats () {
+  return [
+    { at: 'trigger', d: 2.2, cap: MODES[mode].first, col: 0 },
+    { at: 'pick',   d: 2.0, cap: 'Takes the oldest open issue labeled factory, #12, and labels it factory:building.', col: 1 },
+    { at: 'intake', d: 2.0, cap: 'Is it clear and in scope? If not, it asks on the issue and waits. Never guesses.', col: 1 },
+    { at: 'plan',   d: 2.0, cap: "Reads the repo's baselines and writes a check plan: each acceptance criterion and how to prove it.", col: 1 },
+    { at: 'build',  d: 2.0, cap: 'Writes failing tests first, then the smallest code that passes, on its own claude/ branch.', col: 1 },
+    { at: 'gate',   d: 2.0, cap: "Runs the repo's tests, typecheck and lint. Round 1 fails: one test is red.", col: 1, fail: true },
+    { at: 'build',  d: 1.8, cap: 'Fix round 2 of max 3: the builder gets the failing log and fixes the cause, not the test.', col: 1, round: 2 },
+    { at: 'gate',   d: 1.6, cap: 'Round 2: all checks green.', col: 1, pass: true },
+    { at: 'verify', d: 2.0, cap: 'A verifier with a fresh context re-runs every check and compares the work with the plan.', col: 1 },
+    { at: 'pr',     d: 2.2, cap: 'Opens a PR that closes #12, with the plan and real command output. Claude review runs on it.', col: 1 },
+    { at: 'ready',  d: 2.2, cap: 'Review findings get fixed (max 3 rounds), then it is labeled ready. After 3 rounds it asks you instead.', col: 2 },
+    { at: 'merge',  d: 2.6, cap: 'You read the proof and merge on GitHub. The issue closes and the card moves to Done.', col: 3 },
+    { at: 'merge',  d: 1.6, cap: 'Then the next issue. One job at a time until your daily limit.', col: 3, end: true }
+  ]
+}
+function totalDuration () { return beats().reduce((s, b) => s + b.d, 0) }
+
+function pos (key) { return key === 'trigger' ? TRIGGER : NODES[key] }
+
+function el (name, attrs, parent, text) {
+  const e = document.createElementNS(NS, name)
+  for (const k in attrs) e.setAttribute(k, attrs[k])
+  if (text != null) e.textContent = text
+  ;(parent || svg).appendChild(e)
+  return e
+}
+
+function ease (x) { return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2 }
+
+function state (t) {
+  const bs = beats()
+  let acc = 0
+  for (let i = 0; i < bs.length; i++) {
+    if (t < acc + bs[i].d || i === bs.length - 1) {
+      const local = Math.min(t - acc, bs[i].d)
+      return { i, b: bs[i], prev: bs[Math.max(0, i - 1)], local, bs }
+    }
+    acc += bs[i].d
+  }
+}
+
+function render (t) {
+  while (svg.firstChild) svg.removeChild(svg.firstChild)
+  const s = state(t)
+  const m = MODES[mode]
+  const visited = new Set(s.bs.slice(0, s.i + 1).map(b => b.at))
+
+  // Defs: arrow heads.
+  const defs = el('defs', {})
+  for (const [id, color] of [['arr', '#a8a397'], ['arrRed', '#b42318']]) {
+    const mk = el('marker', { id, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' }, defs)
+    el('path', { d: 'M0,0 L10,5 L0,10 z', fill: color }, mk)
+  }
+
+  // Title.
+  el('text', { x: 40, y: 50, 'font-size': 26, 'font-weight': 700 }, null, 'factory: one GitHub issue to one pull request')
+  const tag = el('g', {})
+  el('rect', { x: 40, y: 66, width: mode === 'cloud' ? 160 : 160, height: 28, rx: 14, fill: mode === 'cloud' ? 'var(--teal-soft)' : 'var(--amber-soft)' }, tag)
+  el('text', { x: 120, y: 85, 'font-size': 14, 'text-anchor': 'middle', fill: mode === 'cloud' ? 'var(--teal)' : 'var(--amber)', 'font-weight': 600 }, tag, m.title)
+  el('text', { x: 214, y: 85, 'font-size': 14, fill: 'var(--muted)' }, null, m.where)
+
+  // Edges.
+  const order = ['pick', 'intake', 'plan', 'build', 'gate', 'verify', 'pr', 'ready', 'merge']
+  const edge = (a, b, opts = {}) => {
+    const p = pos(a), q = pos(b)
+    let d
+    if (p.y === q.y) {
+      const dir = q.x > p.x ? 1 : -1
+      d = `M${p.x + dir * 78},${p.y} L${q.x - dir * 80},${q.y}`
+    } else {
+      d = `M${p.x},${p.y + 40} L${q.x},${q.y - 42}`
+    }
+    el('path', { d, stroke: opts.color || '#c9c4b8', 'stroke-width': 2, fill: 'none', 'marker-end': `url(#${opts.marker || 'arr'})`, 'stroke-dasharray': opts.dash || '' })
+  }
+  edge('trigger', 'pick')
+  for (let i = 0; i < order.length - 1; i++) edge(order[i], order[i + 1])
+  // Fix loop: gate back to build, drawn on the right.
+  el('path', { d: 'M1040,360 C1110,330 1110,230 1040,200', stroke: '#e4a39b', 'stroke-width': 2, fill: 'none', 'stroke-dasharray': '6 5', 'marker-end': 'url(#arrRed)' })
+  el('text', { x: 1112, y: 285, 'font-size': 13, fill: 'var(--red)' }, null, 'fix,')
+  el('text', { x: 1112, y: 301, 'font-size': 13, fill: 'var(--red)' }, null, 'max 3')
+
+  // Trigger box.
+  const tb = el('g', {})
+  el('rect', { x: 40, y: 140, width: 200, height: 100, rx: 12, fill: '#fff', stroke: mode === 'cloud' ? 'var(--teal)' : 'var(--amber)', 'stroke-width': s.b.at === 'trigger' ? 3 : 1.5 }, tb)
+  el('text', { x: 140, y: 172, 'font-size': 15, 'font-weight': 700, 'text-anchor': 'middle' }, tb, m.trigger[0])
+  el('text', { x: 140, y: 196, 'font-size': 15, 'text-anchor': 'middle', 'font-family': 'ui-monospace, Menlo, monospace', fill: mode === 'cloud' ? 'var(--teal)' : 'var(--amber)' }, tb, m.trigger[1])
+  el('text', { x: 140, y: 220, 'font-size': 13, 'text-anchor': 'middle', fill: 'var(--muted)' }, tb, m.trigger[2])
+  // Clock or keyboard hint under trigger.
+  el('text', { x: 140, y: 268, 'font-size': 13, 'text-anchor': 'middle', fill: 'var(--muted)' }, null, mode === 'cloud' ? 'You can also press "Run now".' : 'Works the same in the cloud.')
+
+  // Nodes.
+  for (const key of order) {
+    const n = NODES[key]
+    const active = s.b.at === key
+    const done = visited.has(key) && !active
+    let stroke = '#cfcabf', fill = '#fff', sw = 1.5
+    if (done) { stroke = 'var(--teal)'; fill = '#f1faf8' }
+    if (active) { stroke = 'var(--teal)'; sw = 3 }
+    if (active && s.b.fail) { stroke = 'var(--red)'; fill = 'var(--red-soft)' }
+    if (active && s.b.pass) { stroke = 'var(--green)'; fill = 'var(--green-soft)' }
+    if (key === 'ready' || key === 'merge') { if (active) { stroke = 'var(--amber)'; fill = 'var(--amber-soft)' } }
+    const g = el('g', {})
+    el('rect', { x: n.x - 80, y: n.y - 40, width: 160, height: 80, rx: 12, fill, stroke, 'stroke-width': sw }, g)
+    el('circle', { cx: n.x - 58, cy: n.y - 18, r: 12, fill: active || done ? 'var(--teal)' : '#e8e4dc' }, g)
+    el('text', { x: n.x - 58, y: n.y - 13.5, 'font-size': 13, 'font-weight': 700, 'text-anchor': 'middle', fill: active || done ? '#fff' : 'var(--muted)' }, g, n.n)
+    el('text', { x: n.x - 38, y: n.y - 13, 'font-size': 15, 'font-weight': 700 }, g, n.label)
+    el('text', { x: n.x, y: n.y + 18, 'font-size': 12.5, 'text-anchor': 'middle', fill: 'var(--muted)' }, g, n.sub.replace(/`/g, ''))
+    if (key === 'gate' && active && (s.b.fail || s.b.pass)) {
+      el('text', { x: n.x, y: n.y + 62, 'font-size': 14, 'font-weight': 700, 'text-anchor': 'middle', fill: s.b.fail ? 'var(--red)' : 'var(--green)' }, null, s.b.fail ? 'round 1: 1 test failed' : 'round 2: all green')
+    }
+    if (key === 'build' && active && s.b.round) {
+      el('text', { x: n.x, y: n.y - 52, 'font-size': 14, 'font-weight': 700, 'text-anchor': 'middle', fill: 'var(--red)' }, null, 'round ' + s.b.round)
+    }
+  }
+
+  // Rules box next to "You merge".
+  const rb = el('g', {})
+  el('rect', { x: 470, y: 480, width: 330, height: 80, rx: 12, fill: '#fff', stroke: '#cfcabf' }, rb)
+  el('text', { x: 486, y: 505, 'font-size': 13, 'font-weight': 700 }, rb, 'Never without you')
+  el('text', { x: 486, y: 526, 'font-size': 13, fill: 'var(--muted)' }, rb, 'Merging, pushing to main, releases,')
+  el('text', { x: 486, y: 545, 'font-size': 13, fill: 'var(--muted)' }, rb, 'new secrets or paid services.')
+
+  // GitHub Projects board.
+  const bx = 830, by = 470, cw = 82
+  el('text', { x: bx, y: by - 6, 'font-size': 13, 'font-weight': 700 }, null, 'GitHub Projects board')
+  COLS.forEach((c, i) => {
+    el('rect', { x: bx + i * (cw + 6), y: by + 4, width: cw, height: 92, rx: 8, fill: '#efece5' })
+    el('text', { x: bx + i * (cw + 6) + cw / 2, y: by + 22, 'font-size': 12, 'text-anchor': 'middle', fill: 'var(--muted)' }, null, c)
+  })
+  // Card #12 slides between columns.
+  const prevCol = s.prev.col, col = s.b.col
+  const k = ease(Math.min(1, s.local / 0.6))
+  const cx = bx + (prevCol + (col - prevCol) * k) * (cw + 6) + 6
+  const cardFill = col === 3 ? 'var(--green-soft)' : col === 2 ? 'var(--amber-soft)' : '#fff'
+  el('rect', { x: cx, y: by + 34, width: cw - 12, height: 26, rx: 6, fill: cardFill, stroke: '#cfcabf' })
+  el('text', { x: cx + (cw - 12) / 2, y: by + 51, 'font-size': 12, 'text-anchor': 'middle', 'font-weight': 600 }, null, '#12')
+  // A waiting card in Todo.
+  el('rect', { x: bx + 6, y: by + 64, width: cw - 12, height: 26, rx: 6, fill: '#fff', stroke: '#e0dcd3' })
+  el('text', { x: bx + cw / 2, y: by + 81, 'font-size': 12, 'text-anchor': 'middle', fill: 'var(--muted)' }, null, '#13')
+
+  // Token moving between nodes.
+  const from = pos(s.prev.at), to = pos(s.b.at)
+  const mv = s.i === 0 ? 1 : ease(Math.min(1, s.local / 0.6))
+  let tx = from.x + (to.x - from.x) * mv
+  let ty = from.y + (to.y - from.y) * mv
+  if (s.prev.at === 'gate' && s.b.at === 'build') {
+    // Follow the fix loop curve on the right.
+    const u = mv
+    const p0 = [1040, 360], p1 = [1110, 330], p2 = [1110, 230], p3 = [1040, 200]
+    const b = (a, b2, c, d) => Math.pow(1 - u, 3) * a + 3 * Math.pow(1 - u, 2) * u * b2 + 3 * (1 - u) * u * u * c + u * u * u * d
+    tx = b(p0[0], p1[0], p2[0], p3[0]); ty = b(p0[1], p1[1], p2[1], p3[1])
+    if (u >= 1) { tx = to.x; ty = to.y }
+  }
+  const pulse = 1 + 0.12 * Math.sin(t * 6)
+  el('circle', { cx: tx, cy: ty - 58, r: 13 * pulse, fill: s.b.fail ? 'var(--red)' : 'var(--teal)', opacity: 0.18 })
+  el('circle', { cx: tx, cy: ty - 58, r: 9, fill: s.b.fail ? 'var(--red)' : 'var(--teal)' })
+  el('text', { x: tx, y: ty - 54, 'font-size': 10, 'font-weight': 700, 'text-anchor': 'middle', fill: '#fff' }, null, '12')
+
+  // Caption bar.
+  el('rect', { x: 0, y: 605, width: 1200, height: 70, fill: '#1d1f22' })
+  const stepNo = s.b.at === 'trigger' ? 'Start' : 'Step ' + NODES[s.b.at].n
+  el('text', { x: 40, y: 646, 'font-size': 15, 'font-weight': 700, fill: '#7dd3c8' }, null, stepNo)
+  el('text', { x: 110, y: 646, 'font-size': 17, fill: '#f7f5f0' }, null, s.b.cap)
+
+  // Progress line.
+  el('rect', { x: 0, y: 602, width: 1200 * Math.min(1, t / totalDuration()), height: 3, fill: 'var(--teal)' })
+}
+
+// Interactive playback (the capture script calls render(t) itself).
+let start = performance.now()
+let playing = !params.has('capture')
+if (params.has('capture')) document.body.classList.add('capture')
+function tick (now) {
+  if (!playing) return
+  const t = ((now - start) / 1000) % totalDuration()
+  render(t)
+  requestAnimationFrame(tick)
+}
+document.querySelectorAll('.controls button').forEach(b => {
+  b.setAttribute('aria-pressed', String(b.dataset.mode === mode))
+  b.addEventListener('click', () => {
+    mode = b.dataset.mode
+    document.querySelectorAll('.controls button').forEach(x => x.setAttribute('aria-pressed', String(x === b)))
+    start = performance.now()
+  })
+})
+window.factoryFlow = { render, totalDuration, setMode (m) { mode = m } }
+render(0)
+requestAnimationFrame(tick)
+</script>
+</body>
+</html>
