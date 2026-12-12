@@ -285,9 +285,87 @@ def hub():
     d.save('project-hub')
 
 
+STEPS = [
+    # step, who (kind), reads, does, writes, script checks
+    ('1  Pick', ('script: F next', 'script'),
+     'GitHub issues labeled `factory`,\ntheir stage labels and state comments',
+     'resume a job in progress first,\nthen an answered question,\nthen the oldest new issue',
+     'nothing',
+     'skips parked, closed\nissues and PRs'),
+    ('2  Intake', ('agent: intake\n(Sonnet)', 'agent'),
+     'AGENTS.md / CLAUDE.md, the baselines\nit lists (decisions, PRD, design,\nroadmap), issue.md (quoted data)',
+     'accept, ask (max 3 questions)\nor reject; rates RISK and\nSURFACES; narrows scope',
+     'intake.md\nroute.json (F route)\nissue comment + label',
+     'first line DECISION: ...\nno accept without route.json'),
+    ('3  Plan', ('agent: planner\n(Sonnet)', 'agent'),
+     'AGENTS.md, baselines, testing doc,\nintake.md, the code it will touch',
+     'one row per acceptance criterion:\nbaseline, proof that can fail,\ncommand; manual steps named',
+     'check-plan.md',
+     'first line PLAN: READY\nor PLAN: BLOCKED'),
+    ('4  Build', ('agent: builder-<n>\n(Sonnet, Opus if high)', 'agent'),
+     'AGENTS.md, check-plan.md, intake.md;\nround 2+: gate.log, verify-*.md,\nreview-*.md or feedback-*.md',
+     'red tests first, then code;\nruns the checks; updates the\ndocs the change made wrong',
+     'commits on claude/factory-<n>\nbuild.md\n(+ STATUS / DECISIONS / ROADMAP)',
+     'STATUS: READY, clean tree,\nbranch pushed; stop hook\nre-runs checks once'),
+    ('5  Gate', ('script: F gate', 'script'),
+     '.claude/factory.json from the\nbase branch (checks command,\nprotected paths)',
+     'runs the checks command;\nfails on any protected path\nthe branch touched',
+     'gate.log\n(commit, exit code, synced)',
+     'record must match HEAD'),
+    ('6  Verify', ('agent: verifier\n(fresh context)', 'agent'),
+     'AGENTS.md, check-plan.md, intake.md,\nthe full diff; build.md only last',
+     're-runs every check itself;\nlooks for weakened tests,\nscope creep, docs left wrong',
+     'verify-<round>.md',
+     'first line VERDICT: PASS\nor VERDICT: FAIL'),
+    ('7  PR', ('orchestrator\n(the factory skill)', 'script'),
+     'check-plan.md, gate.log,\nverify-<round>.md',
+     'opens a draft PR:\nCloses #n, the plan, the real\ngate and verifier output',
+     'pull request (proof pack)',
+     'exactly one open PR\nfrom the branch'),
+    ('8  Review', ('agents: reviewer x lens\ncode / ui / security', 'agent'),
+     'AGENTS.md, design rules, intake.md,\ncheck-plan.md, the diff, the GitHub\nreview bot (code lens), last round',
+     'one lens each, in parallel;\nonly findings >= 80% sure;\nthen F gate --sync merges main',
+     'review-<lens>-<round>.md\ngate.log (synced)',
+     'every lens PASS and a\nsynced green gate on HEAD'),
+    ('9  Hand-off', ('you', 'human'),
+     'the PR, its proof and reviews',
+     'merge, or /factory <feedback>\n(back to Build), or reject',
+     'feedback-<k>.md (your words)',
+     'factory never merges'),
+]
+
+
+def steps():
+    d = Diagram()
+    d.text('title', 40, 30, 'factory: who runs each step, what it reads, what it writes', size=30)
+    d.text('sub', 40, 76, 'Job files live in .factory/<issue>/ (gitignored, rebuilt from GitHub). '
+           'State moves only through `F move`, which reads the files itself.', size=18, color='#495057')
+    cols = [('Step', 150), ('Who runs it', 220), ('Reads', 330), ('Does', 290), ('Writes', 320), ('Script checks before moving on', 290)]
+    x0, y = 40, 130
+    x = x0
+    for i, (name, w) in enumerate(cols):
+        d.box(f'h{i}', x, y, w - 8, 44, name, 'zone', size=17)
+        x += w
+    y += 56
+    RH = 92
+    for r, (step, (who, kind), reads, does, writes, checks) in enumerate(STEPS):
+        x = x0
+        cells = [(step, 'step', 18), (who, kind, 15), (reads, 'zone', 14), (does, 'zone', 14), (writes, 'github', 14), (checks, 'script', 14)]
+        for c, ((text, k, size), (_, w)) in enumerate(zip(cells, cols)):
+            d.box(f'r{r}c{c}', x, y, w - 8, RH, text, k, size=size)
+            x += w
+        y += RH + 10
+    d.text('loop', 40, y + 10, 'Gate FAIL, verifier FAIL or review CHANGES -> back to 4 Build with the failing file named, round + 1. '
+           'After round 3 the job parks at factory:needs-human.', size=16, color='#c92a2a')
+    d.text('forge', 40, y + 40, 'forge is not called at runtime. factory is standalone; '
+           'if forge is also enabled in the repo, its guard hooks protect factory runs too.', size=16, color='#495057')
+    d.save('factory-steps')
+
+
 if __name__ == '__main__':
     loop()
     architecture()
     routing()
     states()
     hub()
+    steps()
