@@ -24,7 +24,9 @@ Each job has a scratch folder `.factory/<n>/` in the repo checkout (gitignored).
 
 ## Agents
 
-For each role, use the repo's own agent if `.claude/agents/<role>.md` exists, else the plugin's `factory:<role>`. Every prompt starts with: `Issue #<n>. Job folder: <abs path>/.factory/<n>/. Branch: claude/factory-<n>. Round: <r>.`
+For each role, spawn the plugin's `factory:<role>`: it owns the output contract below (the file it writes and its first line), which the script checks. A repo's own `.claude/agents/<role>.md` usually has a different output and may lack the Write tool, so never spawn it in its place. If it exists, add to the prompt: `Also follow the repo's rules in .claude/agents/<role>.md where they don't change your output file or its first line.` If the plugin's agents aren't registered in this session (the plugin isn't enabled), spawn a general-purpose agent and paste the body of `${CLAUDE_PLUGIN_ROOT}/agents/<role>.md` into its prompt.
+
+Every prompt starts with: `Issue #<n>. Job folder: <abs path>/.factory/<n>/. Branch: claude/factory-<n>. Round: <r>.`
 
 Pass `model` on every spawn, so each step uses the cheapest model that does it well (your Claude plan's usage window is shared by all of them): intake and planner from `F config` → `models`; builder, verifier and each reviewer lens from `.factory/<n>/route.json` (written by `F route <n>` from intake's RISK and SURFACES).
 
