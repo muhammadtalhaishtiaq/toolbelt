@@ -12,7 +12,7 @@ You are the orchestrator. You run the loop, call the script for every determinis
 
 ## The done gate (one job at a time)
 
-A job is **done** only when every loop stage is on its record, its PR is merged, app proof on the base branch passed the script's checks and the app-verifier, and (where the repo requires it) a person posted a device check. Until then no other job may start. This is code, not a guideline: `F next` answers `blocked`, `F move <n> start` refuses, and the plugin's PreToolUse hook refuses any shell command that creates or pushes another `claude/factory-<n>` branch. `F blockers` prints what stands in the way. When a run is blocked, report the blockers and their next step verbatim and stop; never work around the gate, and never post a `DEVICE CHECK` comment yourself: only a person does that.
+A job is **done** only when every loop stage is on its record, its PR is merged, app proof on the base branch passed the script's checks and the app-verifier, and (where the repo requires it) a person posted a device check. Until then no other job may start. This is code, not a guideline: `F next` answers `blocked`, `F move <n> start` refuses, and the plugin's PreToolUse hook refuses any shell command that creates or pushes another `claude/factory-<n>` branch. `F blockers` prints what stands in the way. When a run is blocked, report the blockers and their next step verbatim and stop; never work around the gate (no hand-written state comments, label edits or branch tricks; the hook refuses them), never reject a job whose PR merged, and never post a `DEVICE CHECK` comment yourself: only a person does that.
 
 ## Never
 

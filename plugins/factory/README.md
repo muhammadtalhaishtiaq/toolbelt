@@ -2,7 +2,7 @@
 
 Turns GitHub issues into reviewed pull requests with Claude Code, in the cloud on a schedule or on your own machine when you ask. You stay the one who merges.
 
-> Status: v0.4, 2026-12-16: adds the done gate (one job at a time; done = merged and proven in the app). v0.3 ran end to end on Mote from 2026-12-12.
+> Status: v0.4.1, 2026-12-16: adds the done gate (one job at a time; done = merged and proven in the app). **Breaking:** the gate is on by default; a repo that wants the old behaviour sets `"done_gate": {"enabled": false}`. v0.3 ran end to end on Mote from 2026-12-12.
 
 ## Install
 
@@ -112,11 +112,13 @@ Every step that can be a script is a script (picking, gating, labels, state), so
 
 ## The done gate
 
-One job at a time, enforced in code. While any other job labeled `factory` is past `new` and not `done` (or `rejected`), nothing new starts:
+One job at a time, enforced in code. While any other job is past `new` and not `done`, nothing new starts. A job is any issue with the `factory` label, any issue where the factory posted a state comment (so removing labels doesn't hide it), and any issue with a `claude/factory-<n>` branch or PR. A `rejected` job still blocks if a PR from its branch was merged, and `move <n> reject` is refused once one has merged.
 
 - `factory.mjs next` answers `{"action":"blocked","blockers":[...]}`; only the single unfinished job may resume.
 - `factory.mjs move <n> start` refuses with the list.
-- The PreToolUse hook refuses any shell command that creates or pushes another `claude/factory-<n>` branch, and fails closed when it can't check.
+- The PreToolUse hook refuses any shell command that creates, switches to, renames or pushes another `claude/factory-<n>` branch (any `git checkout|switch|branch|worktree|push|update-ref|reset` naming it, `git -C`, a bare `git push` on a factory branch, `gh api …/git/refs`). It also refuses shell commands that write a `factory-state` comment, a `DEVICE CHECK` comment, or change labels. It fails closed when it can't check.
+- The gate reads the config from the base branch and refuses when it can't fetch it, so local edits never switch it off. `proof` refuses when the base config has no `done_gate` block, and runs `done_gate.check` only from a clean checkout of the latest base.
+- The app under test must contain the merge **and** be on the base branch (a build from a side branch doesn't count). A `done` comment without its proof block still blocks.
 - A job reaches `done` only from `verify-app` (or `device-check`): `move` re-checks the proof against GitHub, reads `app-verify.md`, and refuses if any loop stage is missing from the issue's record. A "done" that skipped a stage still blocks.
 
 Each blocker comes with its next step, for example `#8 [ready]: merge its PR (a person does), then factory.mjs move 8 merged`. `factory.mjs blockers` prints them; `factory.mjs log` prints every job's timeline.
@@ -134,7 +136,7 @@ Configure it under `done_gate` in `.claude/factory.json` (all optional):
 | `approvers` | repo owner | Logins whose `DEVICE CHECK: PASS` comment counts. |
 | `exempt` | `[]` | Issue numbers that never block. Record why in the repo's decisions. |
 
-Limits, honestly: the gate sees only issues that carry the `factory` label; work done outside the factory isn't gated. A `DEVICE CHECK` comment is trusted by its GitHub author; if the factory runs with the same account as the approver, GitHub can't tell them apart, so the skill forbids the factory from writing one.
+Limits, honestly: work done outside the factory (no state comment, branch or label) isn't gated. Hooks only see Claude Code's own tool calls: anyone with the same GitHub token can still post a comment or push by other means, and if the factory runs with the approver's account GitHub can't tell a `DEVICE CHECK` comment from the factory's own. A shell command that hides a branch name in a variable isn't recognised; `move start` still refuses. Proof media on a branch anyone can push to can be added by hand; a repo's `done_gate.check` should check who committed it (Mote's does).
 
 ## Models: cheapest that does the job
 

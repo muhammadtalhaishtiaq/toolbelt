@@ -70,6 +70,7 @@ export function loadConfig (raw) {
   if (!Array.isArray(c.protected_paths)) throw new Error(`${CONFIG_PATH}: "protected_paths" must be a list`)
   c.protected_paths = [...new Set([...c.protected_paths, CONFIG_PATH])]
   if (!Array.isArray(c.must_change) || c.must_change.some(p => typeof p !== 'string' || !p.trim())) throw new Error(`${CONFIG_PATH}: "must_change" must be a list of paths every job must change (for example docs/STATUS.md)`)
+  c.done_gate_explicit = Boolean(isObj(raw?.done_gate))
   const d = c.done_gate
   const bad = (k, want) => { throw new Error(`${CONFIG_PATH}: "done_gate.${k}" must be ${want}`) }
   if (typeof d.enabled !== 'boolean') bad('enabled', 'true or false')
@@ -326,6 +327,7 @@ export function staleFiles (stage, round, existing, { rework = false } = {}) {
 // base branch was checked by the script and the app-verifier, and (when required) a
 // person posted a device check. Until then no other job may start.
 
+const PROOF_HEAD = /^Proof of done for PR #\d+ /
 const LOOP = ['intake', 'plan', 'build', 'gate', 'verify', 'pr', 'review', 'ready', 'verify-app']
 export const requiredStages = device => device ? [...LOOP, 'device-check'] : [...LOOP]
 
@@ -356,10 +358,16 @@ export function blockers (jobs, number, cfg) {
   for (const j of jobs) {
     if (j.number === number || d.exempt.includes(j.number)) continue
     const stage = j.history.at(-1)?.stage ?? 'new'
-    if (stage === 'new' || stage === 'rejected') continue
+    if (stage === 'new') continue
+    if (stage === 'rejected') {
+      // Rejecting can't undo a merge: merged code still has to be proven (or reverted by a person).
+      if (j.merged) out.push({ number: j.number, title: j.title, stage, need: 'rejected after its PR merged: the merged code is unproven. A person decides: prove it in the app, or revert the merge' })
+      continue
+    }
     if (stage === 'done') {
       const miss = missingStages(j.history, requiredStages(needsDevice(j, cfg)))
       if (miss.length) out.push({ number: j.number, title: j.title, stage, need: `marked done without ${miss.join(', ')}: reopen it with a person's OK` })
+      else if (!PROOF_HEAD.test(j.history.at(-1).note ?? '')) out.push({ number: j.number, title: j.title, stage, need: 'its done comment has no proof block: it was not moved by `factory.mjs move`' })
       continue
     }
     out.push({ number: j.number, title: j.title, stage, need: nextStep(stage, j.number) })
@@ -386,8 +394,8 @@ export function parseRunUrl (v, repo) {
 
 // What a proof link points at. Only this repo's files, its run artifacts, or GitHub attachments count.
 export function linkKind (url, repo) {
-  const s = String(url ?? '').trim()
   const esc = repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const s = String(url ?? '').trim().replace(/[?#].*$/, '')
   let m = new RegExp(`^https://github\\.com/${esc}/(?:blob|raw)/([^/]+)/(.+)$`, 'i').exec(s)
   if (m) return { kind: 'repo', ref: m[1], path: decodeURIComponent(m[2]) }
   m = new RegExp(`^https://raw\\.githubusercontent\\.com/${esc}/([^/]+)/(.+)$`, 'i').exec(s)
@@ -400,7 +408,7 @@ export function linkKind (url, repo) {
 // Everything wrong with an app proof; empty means it holds.
 // run: the Actions run from the API. appCommit: the code the app ran (from the marker, else the run's commit).
 // contains: whether appCommit includes the PR's merge commit. check: the repo's done check, { exit, tail } or null.
-export function proofProblems ({ run, base, appCommit, contains, shots, videos, badLinks, check, cfg }) {
+export function proofProblems ({ run, base, appCommit, contains, onBase, shots, videos, badLinks, check, cfg }) {
   const d = cfg.done_gate
   const p = []
   if (run.status !== 'completed') p.push(`the run hasn't finished (status ${run.status})`)
@@ -410,6 +418,7 @@ export function proofProblems ({ run, base, appCommit, contains, shots, videos, 
   if (run.head_branch !== base) p.push(`the run is not on ${base} (it ran on ${run.head_branch}): prove the merged code`)
   if (!appCommit) p.push(`no "${d.commit_marker}: <sha>" line in the run's job logs, so the code under test is unknown`)
   else if (!contains) p.push(`the app under test (${appCommit.slice(0, 7)}) doesn't contain the merge commit: build or update from ${base} after the merge`)
+  else if (!onBase) p.push(`the app under test (${appCommit.slice(0, 7)}) is not on ${base}: build from ${base}, not from another branch`)
   if (shots.length < d.min_screenshots) p.push(`${shots.length} screenshot link(s), need at least ${d.min_screenshots} (--shot <url>)`)
   if (videos.length < d.min_videos) p.push(`${videos.length} video link(s), need at least ${d.min_videos} (--video <url>)`)
   p.push(...badLinks)
@@ -455,11 +464,30 @@ export function doneSummary (history, proof) {
   return [...lines, '', ...stages].join('\n')
 }
 
-// The number of a factory branch a shell command creates or pushes, else null.
-// The plugin's PreToolUse hook runs the start gate for it, a second lock behind `move start`.
-export function factoryBranchTarget (command) {
+// Factory branch numbers a shell command would create, switch to, rename or push.
+// The plugin's PreToolUse hook runs the start gate for each, a second lock behind `move start`.
+// `current` is the checked-out branch, for a bare `git push`. Read-only git commands pass.
+const WRITE_GIT = /\bgit(?:\s+-[cC]\s+\S+)*\s+(checkout|switch|branch|worktree|push|update-ref|symbolic-ref|reset)\b([^;&|\n]*)/g
+const FACTORY_REF = /claude\/factory-(\d+)\b/g
+export function factoryBranchTargets (command, current = '') {
   const s = String(command ?? '')
-  const m = /\bgit\s+(?:checkout\s+-[bB]|switch\s+-[cC]|branch(?:\s+-f)?)\s+claude\/factory-(\d+)\b/.exec(s) ??
-    /\bgit\s+push\b[^\n;&|]*\bclaude\/factory-(\d+)\b/.exec(s)
-  return m ? Number(m[1]) : null
+  const found = new Set()
+  for (const m of s.matchAll(WRITE_GIT)) {
+    const refs = [...m[2].matchAll(FACTORY_REF)].map(x => Number(x[1]))
+    refs.forEach(n => found.add(n))
+    const cur = /^claude\/factory-(\d+)$/.exec(current)
+    if (m[1] === 'push' && !refs.length && cur) found.add(Number(cur[1]))
+  }
+  if (/\bgh\s+api\b[^;&|\n]*git\/refs/.test(s)) for (const x of s.matchAll(FACTORY_REF)) found.add(Number(x[1]))
+  return [...found]
+}
+
+// Shell commands that would write the job record by hand. Only `factory.mjs` writes it.
+export function guardProblem (command) {
+  const s = String(command ?? '')
+  if (/factory\.mjs/.test(s) && !/\bgh\s+api\b/.test(s)) return null
+  if (/factory-state/.test(s)) return 'a shell command may not write a factory state comment: only `factory.mjs move` does'
+  if (/DEVICE CHECK/.test(s)) return 'a DEVICE CHECK comment is a person\'s own word: the factory never writes one'
+  if (/\bgh\s+api\b[^;&|\n]*\/labels\b/.test(s) && (/-X\s*(DELETE|PUT|POST|PATCH)\b|--method\s+(DELETE|PUT|POST|PATCH)\b|\s-[fF]\s|--field|--raw-field|--input/.test(s))) return 'factory labels change only through `factory.mjs move`; a person can change labels on GitHub'
+  return null
 }

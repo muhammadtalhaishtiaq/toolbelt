@@ -6,7 +6,7 @@ import {
   loadConfig, advance, labelChanges, pickNext, stateComment, parseState, parseIntake,
   parseHistory, requiredStages, missingStages, needsDevice, blockers, nextBlocked,
   parseRunUrl, linkKind, proofProblems, deviceVerdict, evidenceVerdict, staleFiles,
-  formatLog, doneSummary, STAGES, factoryBranchTarget
+  formatLog, doneSummary, STAGES, factoryBranchTargets, guardProblem
 } from './lib.mjs'
 
 const cfg = loadConfig({ checks: 'npm run check' })
@@ -17,7 +17,7 @@ const marker = (stage, round, i, note = '', login = 'bot') => ({
   body: stateComment({ stage, round }, `**factory:** x → **${stage}** (round ${round} of 3)${note ? `\n\n${note}` : ''}`)
 })
 const FULL = ['intake', 'plan', 'build', 'gate', 'verify', 'pr', 'review', 'ready', 'verify-app', 'done']
-const hist = stages => stages.map((s, i) => ({ stage: s, round: 1, at: at(i), url: '', note: '' }))
+const hist = stages => stages.map((s, i) => ({ stage: s, round: 1, at: at(i), url: '', note: s === 'done' ? 'Proof of done for PR #1 (merge 1234567):' : '' }))
 const job = (number, stages, labels = ['factory'], state = 'closed') =>
   ({ number, title: `t${number}`, state, labels: labels.map(name => ({ name })), history: hist(stages) })
 
@@ -187,7 +187,7 @@ test('linkKind accepts files in this repo, its run artifacts and GitHub attachme
 
 const goodRun = { status: 'completed', conclusion: 'success', path: '.github/workflows/eas.yml', head_branch: 'main', head_sha: 'b'.repeat(40) }
 const proofIn = over => ({
-  run: goodRun, base: 'main', appCommit: 'b'.repeat(40), contains: true,
+  run: goodRun, base: 'main', appCommit: 'b'.repeat(40), contains: true, onBase: true,
   shots: ['s1'], videos: ['v1'], badLinks: [], check: null, cfg, ...over
 })
 
@@ -269,13 +269,63 @@ test('doneSummary lists every stage with its time and the proof links', () => {
 
 // ---- the PreToolUse lock ----
 
-test('factoryBranchTarget spots commands that create or push a factory branch', () => {
-  assert.equal(factoryBranchTarget('git checkout -b claude/factory-14 FETCH_HEAD'), 14)
-  assert.equal(factoryBranchTarget('git switch -c claude/factory-14'), 14)
-  assert.equal(factoryBranchTarget('git branch claude/factory-14 origin/main'), 14)
-  assert.equal(factoryBranchTarget('git push -u origin claude/factory-14'), 14)
-  assert.equal(factoryBranchTarget('cd repo && git checkout claude/factory-8'), null) // switching to an existing branch is fine
-  assert.equal(factoryBranchTarget('git log claude/factory-8'), null)
-  assert.equal(factoryBranchTarget('npm test'), null)
-  assert.equal(factoryBranchTarget(undefined), null)
+test('factoryBranchTargets spots every git form that creates, switches to or pushes a factory branch', () => {
+  const t = (c, cur) => factoryBranchTargets(c, cur)
+  assert.deepEqual(t('git checkout -b claude/factory-14 FETCH_HEAD'), [14])
+  assert.deepEqual(t('git switch -c claude/factory-14'), [14])
+  assert.deepEqual(t('git switch --create claude/factory-14'), [14])
+  assert.deepEqual(t('git -C /repo checkout -b claude/factory-14'), [14])
+  assert.deepEqual(t('git worktree add -b claude/factory-14 ../w origin/main'), [14])
+  assert.deepEqual(t('git checkout claude/factory-14'), [14])
+  assert.deepEqual(t('git checkout --track origin/claude/factory-14'), [14])
+  assert.deepEqual(t('git branch -m claude/factory-14'), [14])
+  assert.deepEqual(t('git push -u origin claude/factory-14'), [14])
+  assert.deepEqual(t('git push origin HEAD:refs/heads/claude/factory-15 && git checkout claude/factory-16'), [15, 16])
+  assert.deepEqual(t('gh api repos/a/b/git/refs -f ref=refs/heads/claude/factory-14 -f sha=abc'), [14])
+  assert.deepEqual(t('git push -u origin HEAD', 'claude/factory-9'), [9]) // push of the current factory branch
+  assert.deepEqual(t('git push', 'claude/factory-9'), [9])
+  assert.deepEqual(t('git push', 'main'), [])
+  assert.deepEqual(t('git log claude/factory-8'), [])
+  assert.deepEqual(t('git diff origin/main...claude/factory-8'), [])
+  assert.deepEqual(t('npm test'), [])
+  assert.deepEqual(t(undefined), [])
+})
+
+test('guardProblem refuses shell commands that would forge the record', () => {
+  assert.match(guardProblem('gh api repos/a/b/issues/8/comments -f body="<!-- factory-state {\"stage\":\"done\"} -->"'), /state comment/)
+  assert.match(guardProblem('gh api repos/a/b/issues/8/comments -f body="DEVICE CHECK: PASS"'), /DEVICE CHECK/)
+  assert.match(guardProblem('gh api -X DELETE repos/a/b/issues/14/labels/factory'), /label/)
+  assert.match(guardProblem('gh api repos/a/b/issues/14/labels -f "labels[]=factory:done"'), /label/)
+  assert.equal(guardProblem('node /x/factory.mjs move 8 merged'), null)
+  assert.equal(guardProblem('gh api repos/a/b/issues/8/comments'), null) // reading is fine
+  assert.equal(guardProblem('npm test'), null)
+})
+
+test('a merged job that was rejected still blocks', () => {
+  const j = { ...job(7, ['intake', 'plan', 'build', 'gate', 'verify', 'pr', 'review', 'ready', 'rejected']), merged: true }
+  const b = blockers([j], 8, cfg)
+  assert.equal(b.length, 1)
+  assert.match(b[0].need, /merged/)
+  assert.equal(blockers([{ ...j, merged: false }], 8, cfg).length, 0)
+})
+
+test('a done record without its proof block still blocks', () => {
+  const h = hist(FULL)
+  h.at(-1).note = 'looks done'
+  assert.match(blockers([{ ...job(5, []), history: h }], 6, cfg)[0].need, /proof/)
+  h.at(-1).note = 'Proof of done for PR #3 (merge 1234567):\n- App run: x'
+  assert.equal(blockers([{ ...job(5, []), history: h }], 6, cfg).length, 0)
+})
+
+test('proofProblems needs the app commit to be on the base branch', () => {
+  assert.match(proofProblems(proofIn({ onBase: false })).join(), /not on main/)
+})
+
+test('loadConfig remembers whether done_gate was set explicitly', () => {
+  assert.equal(cfg.done_gate_explicit, false)
+  assert.equal(loadConfig({ checks: 'x', done_gate: {} }).done_gate_explicit, true)
+})
+
+test('linkKind ignores a query string such as ?raw=true', () => {
+  assert.deepEqual(linkKind(`https://github.com/${REPO}/blob/e2e-results/a/b.png?raw=true`, REPO), { kind: 'repo', ref: 'e2e-results', path: 'a/b.png' })
 })
