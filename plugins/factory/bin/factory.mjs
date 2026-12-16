@@ -24,7 +24,7 @@ import {
   branchName, protectedHits, missingChanges, repoFromRemote, route, parseIntake, repliedSince, isBuilderAgent,
   EVIDENCE_STAGES, evidenceVerdict, gateRecord, staleFiles,
   parseHistory, blockers, nextBlocked, needsDevice, parseRunUrl, linkKind, proofProblems,
-  deviceVerdict, formatLog, doneSummary, missingStages, requiredStages, factoryBranchTargets, guardProblem, branchOpAllowed
+  deviceVerdict, formatLog, doneSummary, missingStages, requiredStages, factoryBranchTargets, guardProblem, mayWork, needsFrontCheck
 } from './lib.mjs'
 
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -253,8 +253,8 @@ switch (cmd) {
       const cfg = config({ strict: true })
       const all = jobs(cfg)
       for (const n of targets) {
-        const { ok, blockers: list } = branchOpAllowed(all, n, cfg)
-        if (!ok) { console.error(`factory done gate (claude/factory-${n} hasn't started): ${blockText(list)}`); process.exit(2) }
+        const { ok, blockers: list } = mayWork(all, n, cfg)
+        if (!ok) { console.error(`factory done gate (claude/factory-${n}): ${blockText(list)}`); process.exit(2) }
       }
     } catch (e) {
       console.error(`factory done gate: couldn't check other jobs (${String(e.message).split('\n')[0]}), so this command is refused. Fix access and retry.`)
@@ -308,11 +308,6 @@ switch (cmd) {
     let verdict = given
     let body = ''
     let device = false
-    if (given === 'start') {
-      const strict = config({ strict: true })
-      const list = blockers(jobs(strict), n, strict)
-      if (list.length) refuse(blockText(list))
-    }
     if (given === 'reject' && anyMerged(n)) refuse(`a PR from ${branchName(n)} was merged: rejecting can't undo that. Prove it in the app (\`/factory prove ${n}\`), or a person reverts the merge`)
     if (from.stage === 'ready' && given === 'merged') {
       const pr = mergedPR(n, cfg)
@@ -359,6 +354,11 @@ switch (cmd) {
     if (!verdict) refuse(`stage ${from.stage} needs a verdict`)
     if (from.stage === 'intake' && verdict === 'accept' && !existsSync(join(jobDir(n), 'route.json'))) refuse('run `factory.mjs route <n>` before accepting, so the job has its models and review lenses')
     const to = advance(from, verdict, cfg, { device })
+    // The done gate: any move that does work (start, plan, build, ... ready, rework) needs a clear queue.
+    if (needsFrontCheck(from.stage, to.stage)) {
+      const { ok, blockers: list } = mayWork(jobs(cfg), n, cfg)
+      if (!ok) refuse(blockText(list))
+    }
     if (to.stage === 'done') {
       // Last line of defence: every loop stage must be on the record.
       const history = parseHistory(pages(`repos/${r()}/issues/${n}/comments`), me())

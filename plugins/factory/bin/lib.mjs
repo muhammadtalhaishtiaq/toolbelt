@@ -500,12 +500,16 @@ export function guardProblem (command) {
   return null
 }
 
-// Branch work for job n: a job that already started (moved past `new` through `move start`)
-// may resume or rework on its own branch; a job that never started needs a clear gate.
-export function branchOpAllowed (jobs, n, cfg) {
-  const own = jobs.find(j => j.number === n)
-  const stage = own?.history.at(-1)?.stage ?? 'new'
-  if (stage !== 'new' && stage !== 'rejected') return { ok: true, blockers: [] }
+// May job n do work now (build, branch work, move toward ready)? Only when no other job
+// blocks it, or when its own PR already merged (rework after a failed app proof must go on,
+// or the merged code could never be proven). A job started before others doesn't jump the queue.
+export function mayWork (jobs, n, cfg) {
+  if (jobs.find(j => j.number === n)?.merged) return { ok: true, blockers: [] }
   const list = blockers(jobs, n, cfg)
   return { ok: !list.length, blockers: list }
 }
+
+// Moves that do work on a job need mayWork. Parking (needs-info, needs-human), rejecting and
+// the post-merge stages (proving a merged job) never do.
+const WORK_STAGES = new Set(['intake', 'plan', 'build', 'gate', 'verify', 'pr', 'review', 'ready'])
+export const needsFrontCheck = (from, to) => WORK_STAGES.has(to) && !(from === 'ready' && to !== 'build')

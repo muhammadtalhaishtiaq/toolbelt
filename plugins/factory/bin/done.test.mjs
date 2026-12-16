@@ -6,7 +6,7 @@ import {
   loadConfig, advance, labelChanges, pickNext, stateComment, parseState, parseIntake,
   parseHistory, requiredStages, missingStages, needsDevice, blockers, nextBlocked,
   parseRunUrl, linkKind, proofProblems, deviceVerdict, evidenceVerdict, staleFiles,
-  formatLog, doneSummary, STAGES, factoryBranchTargets, guardProblem, branchOpAllowed
+  formatLog, doneSummary, STAGES, factoryBranchTargets, guardProblem, mayWork, needsFrontCheck
 } from './lib.mjs'
 
 const cfg = loadConfig({ checks: 'npm run check' })
@@ -308,13 +308,26 @@ test('guardProblem refuses shell commands that would write the record by hand', 
   assert.equal(guardProblem('npm test'), null)
 })
 
-test('branchOpAllowed: a started job may work on its own branch; a new one needs a clear gate', () => {
-  const jobs = [job(7, ['intake', 'plan', 'build', 'gate', 'verify', 'pr', 'review', 'ready']), job(8, ['intake', 'plan', 'build'])]
-  assert.equal(branchOpAllowed(jobs, 8, cfg).ok, true) // rework or resume of a started job
-  const r = branchOpAllowed(jobs, 9, cfg)
-  assert.equal(r.ok, false)
-  assert.deepEqual(r.blockers.map(b => b.number), [7, 8])
-  assert.equal(branchOpAllowed([job(7, FULL)], 9, cfg).ok, true)
+test('mayWork: only the front job works; a merged job may rework; a started job does not jump the queue', () => {
+  const seven = job(7, ['intake', 'plan', 'build', 'gate', 'verify', 'pr', 'review', 'ready'])
+  const fourteen = job(14, ['intake']) // started before the gate existed, then paused
+  const eight = { ...job(8, ['intake', 'plan', 'build', 'gate', 'verify', 'pr', 'review', 'ready', 'verify-app', 'needs-human']), merged: true }
+  assert.equal(mayWork([seven, fourteen], 14, cfg).ok, false) // #14 can't continue while #7 is unproven
+  assert.deepEqual(mayWork([seven, fourteen], 14, cfg).blockers.map(b => b.number), [7])
+  assert.equal(mayWork([seven, eight], 8, cfg).ok, true) // merged #8 failed its app proof: its rework may go on
+  assert.equal(mayWork([job(7, FULL), fourteen], 14, cfg).ok, true) // the queue is clear
+  assert.equal(mayWork([seven], 31, cfg).ok, false)
+})
+
+test('needsFrontCheck: moves that do work need the gate, parking and rejecting do not', () => {
+  assert.equal(needsFrontCheck('intake', 'plan'), true)
+  assert.equal(needsFrontCheck('ready', 'build'), true) // rework
+  assert.equal(needsFrontCheck('review', 'ready'), true)
+  assert.equal(needsFrontCheck('intake', 'needs-info'), false)
+  assert.equal(needsFrontCheck('build', 'needs-human'), false)
+  assert.equal(needsFrontCheck('intake', 'rejected'), false)
+  assert.equal(needsFrontCheck('ready', 'verify-app'), false) // proving a merged job is always allowed
+  assert.equal(needsFrontCheck('verify-app', 'done'), false)
 })
 
 test('a job done after a device check counts as done (its proof is on the earlier move)', () => {
