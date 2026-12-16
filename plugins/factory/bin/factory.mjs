@@ -24,7 +24,7 @@ import {
   branchName, protectedHits, missingChanges, repoFromRemote, route, parseIntake, repliedSince, isBuilderAgent,
   EVIDENCE_STAGES, evidenceVerdict, gateRecord, staleFiles,
   parseHistory, blockers, nextBlocked, needsDevice, parseRunUrl, linkKind, proofProblems,
-  deviceVerdict, formatLog, doneSummary, missingStages, requiredStages, factoryBranchTargets, guardProblem
+  deviceVerdict, formatLog, doneSummary, missingStages, requiredStages, factoryBranchTargets, guardProblem, branchOpAllowed
 } from './lib.mjs'
 
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -56,13 +56,13 @@ function config ({ fromBase = true, strict = false } = {}) {
 
 const pages = path => {
   const all = []
-  for (let page = 1; page < 50; page++) {
+  for (let page = 1; page <= 100; page++) {
     const sep = path.includes('?') ? '&' : '?'
     const batch = gh([`${path}${sep}per_page=100&page=${page}`])
     all.push(...batch)
-    if (batch.length < 100) break
+    if (batch.length < 100) return all
   }
-  return all
+  throw new Error(`${path}: more than 10,000 items; refusing to decide from a partial list`)
 }
 
 const me = () => gh(['user']).login
@@ -253,8 +253,8 @@ switch (cmd) {
       const cfg = config({ strict: true })
       const all = jobs(cfg)
       for (const n of targets) {
-        const list = blockers(all, n, cfg)
-        if (list.length) { console.error(`factory done gate (claude/factory-${n}): ${blockText(list)}`); process.exit(2) }
+        const { ok, blockers: list } = branchOpAllowed(all, n, cfg)
+        if (!ok) { console.error(`factory done gate (claude/factory-${n} hasn't started): ${blockText(list)}`); process.exit(2) }
       }
     } catch (e) {
       console.error(`factory done gate: couldn't check other jobs (${String(e.message).split('\n')[0]}), so this command is refused. Fix access and retry.`)
@@ -303,7 +303,7 @@ switch (cmd) {
     const note = ni >= 0 ? args.slice(ni + 1) : []
     const [num, given] = (ni >= 0 ? args.slice(0, ni) : args)
     const n = issueNumber(num)
-    const cfg = config()
+    const cfg = config({ strict: true })
     const from = parseState(pages(`repos/${r()}/issues/${n}/comments`), me())
     let verdict = given
     let body = ''

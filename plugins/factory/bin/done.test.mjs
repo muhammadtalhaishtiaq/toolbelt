@@ -6,7 +6,7 @@ import {
   loadConfig, advance, labelChanges, pickNext, stateComment, parseState, parseIntake,
   parseHistory, requiredStages, missingStages, needsDevice, blockers, nextBlocked,
   parseRunUrl, linkKind, proofProblems, deviceVerdict, evidenceVerdict, staleFiles,
-  formatLog, doneSummary, STAGES, factoryBranchTargets, guardProblem
+  formatLog, doneSummary, STAGES, factoryBranchTargets, guardProblem, branchOpAllowed
 } from './lib.mjs'
 
 const cfg = loadConfig({ checks: 'npm run check' })
@@ -285,20 +285,44 @@ test('factoryBranchTargets spots every git form that creates, switches to or pus
   assert.deepEqual(t('git push -u origin HEAD', 'claude/factory-9'), [9]) // push of the current factory branch
   assert.deepEqual(t('git push', 'claude/factory-9'), [9])
   assert.deepEqual(t('git push', 'main'), [])
+  assert.deepEqual(t('git --git-dir=.git checkout -b claude/factory-14'), [14])
   assert.deepEqual(t('git log claude/factory-8'), [])
   assert.deepEqual(t('git diff origin/main...claude/factory-8'), [])
   assert.deepEqual(t('npm test'), [])
   assert.deepEqual(t(undefined), [])
 })
 
-test('guardProblem refuses shell commands that would forge the record', () => {
+test('guardProblem refuses shell commands that would write the record by hand', () => {
   assert.match(guardProblem('gh api repos/a/b/issues/8/comments -f body="<!-- factory-state {\"stage\":\"done\"} -->"'), /state comment/)
+  assert.match(guardProblem('gh issue comment 8 --body "<!-- factory-state {} -->" # factory.mjs'), /state comment/)
   assert.match(guardProblem('gh api repos/a/b/issues/8/comments -f body="DEVICE CHECK: PASS"'), /DEVICE CHECK/)
+  assert.match(guardProblem('curl -X POST https://api.github.com/repos/a/b/issues/8/comments -d "{\"body\":\"DEVICE CHECK: PASS\"}"'), /DEVICE CHECK/)
   assert.match(guardProblem('gh api -X DELETE repos/a/b/issues/14/labels/factory'), /label/)
   assert.match(guardProblem('gh api repos/a/b/issues/14/labels -f "labels[]=factory:done"'), /label/)
+  assert.match(guardProblem('gh issue edit 8 --remove-label factory'), /label/)
   assert.equal(guardProblem('node /x/factory.mjs move 8 merged'), null)
+  assert.match(guardProblem('node /x/factory.mjs log; gh issue comment 8 --body "DEVICE CHECK: PASS"'), /DEVICE CHECK/)
   assert.equal(guardProblem('gh api repos/a/b/issues/8/comments'), null) // reading is fine
+  assert.equal(guardProblem('grep -rn factory-state plugins/'), null)
+  assert.equal(guardProblem('git log --grep="DEVICE CHECK"'), null)
   assert.equal(guardProblem('npm test'), null)
+})
+
+test('branchOpAllowed: a started job may work on its own branch; a new one needs a clear gate', () => {
+  const jobs = [job(7, ['intake', 'plan', 'build', 'gate', 'verify', 'pr', 'review', 'ready']), job(8, ['intake', 'plan', 'build'])]
+  assert.equal(branchOpAllowed(jobs, 8, cfg).ok, true) // rework or resume of a started job
+  const r = branchOpAllowed(jobs, 9, cfg)
+  assert.equal(r.ok, false)
+  assert.deepEqual(r.blockers.map(b => b.number), [7, 8])
+  assert.equal(branchOpAllowed([job(7, FULL)], 9, cfg).ok, true)
+})
+
+test('a job done after a device check counts as done (its proof is on the earlier move)', () => {
+  const c = loadConfig({ checks: 'x', done_gate: { device_check: 'always' } })
+  const h = hist([...FULL.slice(0, -1), 'device-check', 'done'])
+  h.at(-2).note = 'Proof of done for PR #3 (merge 1234567):'
+  h.at(-1).note = 'Device check PASS by talha: u'
+  assert.equal(blockers([{ ...job(5, []), history: h }], 6, c).length, 0)
 })
 
 test('a merged job that was rejected still blocks', () => {

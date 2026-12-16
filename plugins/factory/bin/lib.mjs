@@ -367,7 +367,7 @@ export function blockers (jobs, number, cfg) {
     if (stage === 'done') {
       const miss = missingStages(j.history, requiredStages(needsDevice(j, cfg)))
       if (miss.length) out.push({ number: j.number, title: j.title, stage, need: `marked done without ${miss.join(', ')}: reopen it with a person's OK` })
-      else if (!PROOF_HEAD.test(j.history.at(-1).note ?? '')) out.push({ number: j.number, title: j.title, stage, need: 'its done comment has no proof block: it was not moved by `factory.mjs move`' })
+      else if (!j.history.slice(-2).some(h => PROOF_HEAD.test(h.note ?? ''))) out.push({ number: j.number, title: j.title, stage, need: 'its done comment has no proof block: it was not moved by `factory.mjs move`' })
       continue
     }
     out.push({ number: j.number, title: j.title, stage, need: nextStep(stage, j.number) })
@@ -467,7 +467,7 @@ export function doneSummary (history, proof) {
 // Factory branch numbers a shell command would create, switch to, rename or push.
 // The plugin's PreToolUse hook runs the start gate for each, a second lock behind `move start`.
 // `current` is the checked-out branch, for a bare `git push`. Read-only git commands pass.
-const WRITE_GIT = /\bgit(?:\s+-[cC]\s+\S+)*\s+(checkout|switch|branch|worktree|push|update-ref|symbolic-ref|reset)\b([^;&|\n]*)/g
+const WRITE_GIT = /\bgit(?:\s+-[cC]\s+\S+|\s+--[\w-]+(?:=\S+)?)*\s+(checkout|switch|branch|worktree|push|update-ref|symbolic-ref|reset)\b([^;&|\n]*)/g
 const FACTORY_REF = /claude\/factory-(\d+)\b/g
 export function factoryBranchTargets (command, current = '') {
   const s = String(command ?? '')
@@ -483,11 +483,29 @@ export function factoryBranchTargets (command, current = '') {
 }
 
 // Shell commands that would write the job record by hand. Only `factory.mjs` writes it.
+// Reading (grep, git log, gh api GET) is fine; only commands that write to GitHub are checked.
+const ONLY_FACTORY = /^\s*node\s+\S*factory\.mjs(?:\s+[^;&|`$<>\n]*)?$/
+const WRITES = [
+  /\bgh\s+(?:issue|pr)\s+(?:comment|edit|create|close|reopen|review)\b/,
+  /\bgh\s+api\b(?=[^;&|\n]*(?:\s-[fF]\s|\s--field\b|\s--raw-field\b|\s--input\b|-X\s*(?:POST|PATCH|PUT|DELETE)\b|--method\s+(?:POST|PATCH|PUT|DELETE)\b))/,
+  /\bcurl\b(?=[^;&|\n]*(?:\s-d\b|\s--data|-X\s*(?:POST|PATCH|PUT|DELETE)\b))/
+]
 export function guardProblem (command) {
   const s = String(command ?? '')
-  if (/factory\.mjs/.test(s) && !/\bgh\s+api\b/.test(s)) return null
+  if (ONLY_FACTORY.test(s)) return null
+  if (!WRITES.some(w => w.test(s))) return null
   if (/factory-state/.test(s)) return 'a shell command may not write a factory state comment: only `factory.mjs move` does'
   if (/DEVICE CHECK/.test(s)) return 'a DEVICE CHECK comment is a person\'s own word: the factory never writes one'
-  if (/\bgh\s+api\b[^;&|\n]*\/labels\b/.test(s) && (/-X\s*(DELETE|PUT|POST|PATCH)\b|--method\s+(DELETE|PUT|POST|PATCH)\b|\s-[fF]\s|--field|--raw-field|--input/.test(s))) return 'factory labels change only through `factory.mjs move`; a person can change labels on GitHub'
+  if (/\/labels\b/.test(s) || /--(?:add|remove)-label\b/.test(s)) return 'factory labels change only through `factory.mjs move`; a person can change labels on GitHub'
   return null
+}
+
+// Branch work for job n: a job that already started (moved past `new` through `move start`)
+// may resume or rework on its own branch; a job that never started needs a clear gate.
+export function branchOpAllowed (jobs, n, cfg) {
+  const own = jobs.find(j => j.number === n)
+  const stage = own?.history.at(-1)?.stage ?? 'new'
+  if (stage !== 'new' && stage !== 'rejected') return { ok: true, blockers: [] }
+  const list = blockers(jobs, n, cfg)
+  return { ok: !list.length, blockers: list }
 }
