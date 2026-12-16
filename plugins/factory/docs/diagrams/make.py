@@ -260,9 +260,19 @@ def states():
     d.arrow('s12', 'verify', 'retry', [(1000, yb), (1000, 425), (940, 425)], dashed=True, color='#c92a2a', label='fail', label_at=(1004, 440))
     d.arrow('s13', 'review', 'retry', [(600, yb), (600, 410), (740, 410)], dashed=True, color='#c92a2a', label='changes', label_at=(610, 370))
     d.arrow('s14', 'retry', 'build', [(840, 372), (840, ya + H)], dashed=True, color='#c92a2a')
-    d.arrow('s15', 'ready', 'build', [(300, yb + H), (300, 620), (715, 620), (715, 350), (770, 350), (770, ya + H)], dashed=True, color='#e67700', label='rework (your feedback) -> build round 1', label_at=(330, 625))
+    d.arrow('s15', 'ready', 'build', [(300, yb + H), (300, 620), (715, 620), (715, 350), (770, 350), (770, ya + H)], dashed=True, color='#e67700', label='rework (your feedback) -> build round 1', label_at=(445, 625))
+    yc = 720
+    vapp = d.box('vapp', 300, yc, 230, H + 10, 'verify-app\nproof: run on main contains\nthe merge + shots + video\n+ app-verify.md', 'agent', size=14)
+    dev = d.box('dev', 600, yc, 210, H + 10, 'device-check\nonly if the repo asks:\na person comments\nDEVICE CHECK: PASS', 'human', size=14, dashed=True)
+    done = d.box('done', 880, yc, 220, H + 10, 'done\nevery stage on record\nproof in the comment\nlabel factory:done', 'script', size=14)
+    d.arrow('s16', 'ready', 'vapp', [(400, yb + H), (400, yc)], label='merged (checked on GitHub)', label_at=(410, 668))
+    d.arrow('s17', 'vapp', 'dev', [R(vapp), L(dev)], label='pass')
+    d.arrow('s18', 'dev', 'done', [R(dev), L(done)], label='pass')
+    d.arrow('s19', 'vapp', 'done', [(415, yc + H + 10), (415, yc + H + 50), (990, yc + H + 50), (990, yc + H + 10)], dashed=True, label='pass, no device check needed', label_at=(560, yc + H + 56))
+    d.arrow('s20', 'dev', 'human', [(705, yc), (705, yc - 28), (1180, yc - 28), (1180, yb + 48), (1220, yb + 48)], dashed=True, color='#c92a2a', label='fail (app or device) -> needs-human', label_at=(860, yc - 52))
+    d.text('n-gate', 1140, yc + 60, 'Done gate: while any other job is\npast new and not done, `next` says\nblocked, `move start` refuses and the\nhook refuses a new factory branch.', size=15, color='#2f9e44')
     d.text('n-human', 1220, 600, 'Also reached when the builder\nwrites STATUS: BLOCKED, or\nround 3 still fails.\nrework -> build round 1\nreject -> rejected', size=15, color='#c92a2a')
-    d.text('n-info', 40, 640, 'needs-info: when the author answers,\n`next` returns "answered" and intake runs again.', size=15, color='#495057')
+    d.text('n-info', 40, yc + 170, 'needs-info: when the author answers,\n`next` returns "answered" and intake runs again.', size=15, color='#495057')
     d.save('factory-states')
 
 

@@ -3,5 +3,16 @@
   "base_branch": "main",
   "max_rounds": 3,
   "jobs_per_run": 1,
-  "protected_paths": [".github/workflows/"]
+  "protected_paths": [".github/workflows/"],
+  "done_gate": {
+    "enabled": true,
+    "workflows": [],
+    "commit_marker": null,
+    "min_screenshots": 1,
+    "min_videos": 1,
+    "check": null,
+    "device_check": "off",
+    "approvers": [],
+    "exempt": []
+  }
 }
