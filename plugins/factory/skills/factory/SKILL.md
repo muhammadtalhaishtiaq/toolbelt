@@ -1,7 +1,7 @@
 ---
 name: factory
-description: Runs the software factory on this repo's GitHub issues labeled `factory`: intake, check plan, test-first build on a claude/ branch, scripted gate, independent verifier, PR with proof, review and fix rounds, then hands the PR to the human to merge. Use when the user or a scheduled task says /factory run, /factory run <issue number>, /factory status, /factory setup, or /factory followed by feedback, a rejection or a question about a job. Not for hands-on work in a chat (use forge).
-argument-hint: "run [issue] | status | setup | <feedback or question>"
+description: Runs the software factory on this repo's GitHub issues labeled `factory`: intake, check plan, test-first build on a claude/ branch, scripted gate, independent verifier, PR with proof, review and fix rounds, hands the PR to the human to merge, then proves the merged change in the app before the job counts as done. One job at a time. Use when the user or a scheduled task says /factory run, /factory run <issue number>, /factory status, /factory log, /factory prove <issue>, /factory setup, or /factory followed by feedback, a rejection or a question about a job. Not for hands-on work in a chat (use forge).
+argument-hint: "run [issue] | status | log [issue] | prove <issue> | setup | <feedback or question>"
 ---
 
 # factory
@@ -9,6 +9,10 @@ argument-hint: "run [issue] | status | setup | <feedback or question>"
 You are the orchestrator. You run the loop, call the script for every deterministic step, and spawn one agent per judgment step. You never write the code, plan or verdicts yourself. Agents read files and write exactly one file each; you read only the first line of what they write.
 
 `F` below means `node "${CLAUDE_PLUGIN_ROOT}/bin/factory.mjs"`. If `${CLAUDE_PLUGIN_ROOT}` is empty in your shell, find the script once with `ls ~/.claude/plugins/cache/*/factory/*/bin/factory.mjs` and use that path.
+
+## The done gate (one job at a time)
+
+A job is **done** only when every loop stage is on its record, its PR is merged, app proof on the base branch passed the script's checks and the app-verifier, and (where the repo requires it) a person posted a device check. Until then no other job may start. This is code, not a guideline: `F next` answers `blocked`, `F move <n> start` refuses, and the plugin's PreToolUse hook refuses any shell command that creates or pushes another `claude/factory-<n>` branch. `F blockers` prints what stands in the way. When a run is blocked, report the blockers and their next step verbatim and stop; never work around the gate, and never post a `DEVICE CHECK` comment yourself: only a person does that.
 
 ## Never
 
@@ -37,6 +41,7 @@ Pass `model` on every spawn, so each step uses the cheapest model that does it w
 | builder | `build.md` + commits | `STATUS: READY` or `STATUS: BLOCKED` |
 | verifier | `verify-<r>.md` | `VERDICT: PASS` or `VERDICT: FAIL` |
 | reviewer (one per lens) | `review-<lens>-<r>.md` | `VERDICT: PASS` or `VERDICT: CHANGES` |
+| app-verifier | `app-verify.md` | `VERDICT: PASS` or `VERDICT: FAIL` |
 
 The plugin's SubagentStop hook runs the checks when the builder stops on a factory branch and sends it back once if they fail. It is a nudge; the gate decides.
 
@@ -52,7 +57,20 @@ For a repo that has no `.claude/factory.json` yet:
 
 ## /factory status
 
-`F next`, then for every issue labeled `factory:building`, `factory:ready`, `factory:needs-info` or `factory:needs-human`, `F state <n>`. One line per job: stage, round, PR link, and what it waits for.
+`F next` and `F blockers`, then for every issue labeled `factory:building`, `factory:ready`, `factory:verify-app`, `factory:device-check`, `factory:needs-info` or `factory:needs-human`, `F state <n>`. One line per job: stage, round, PR link, and what it waits for. Say first whether the done gate is clear.
+
+## /factory log [n]
+
+`F log <n>` (one job) or `F log` (every job): a table of every move with its time, round, issue-comment link and note. The done comment of each job lists its proof links and every stage. Give the user the table as it is.
+
+## /factory prove <n>
+
+For a job resting at `ready` whose PR the human merged:
+1. `F move <n> merged`. It checks GitHub for a merged PR from `claude/factory-<n>` and moves the job to `verify-app`.
+2. Get app proof for the merged code: an Actions run of the repo's app test on the base branch (the repo's AGENTS.md or testing doc says which workflow, and whether a new build is needed first so the app contains the merge), plus links to its screenshots and screen video. Starting a run, build or anything that costs minutes or credits follows the repo's rules: ask when they say ask. Share the run's live link with the user when it starts.
+3. `F proof <n> --run <run URL> --shot <url> ... --video <url> ...`. The script checks that the run is finished and green, on the base branch, from an allowed workflow, that the app under test contains the merge commit (from the run's commit, or the `commit_marker` line in its logs), that the links are this repo's files, artifacts or GitHub attachments, and runs the repo's own `done_gate.check`. It refuses with the list of what is wrong; fix that, never the check.
+4. Spawn `factory:app-verifier` (model from `F config` → `models.app_verifier`); it writes `app-verify.md`.
+5. `F move <n>`. It re-checks the proof against GitHub, reads the app-verifier's verdict, and confirms every stage is on the record. Pass: `done` (its comment lists the proof and every stage), or `device-check` where the repo requires a person's device check: tell the user to comment `DEVICE CHECK: PASS` or `DEVICE CHECK: FAIL` with what they saw, then `F move <n>` again. Fail: `needs-human`, with the app-verifier's problems as `--note`.
 
 ## /factory <anything else>
 
@@ -64,7 +82,7 @@ The user is talking to the factory. Work out which job and what they want; ask i
 
 ## /factory run [n]
 
-Repeat up to `jobs_per_run` times: pick a job (`F next`, or issue `n` if given), run it to a resting stage (`ready`, `needs-human`, `needs-info`, `rejected`), report one line. `F next` prints `resume` (a job in progress), `answered` (the author replied to a question: go to Intake), `start` (new), or `null`: then say the queue is empty and stop.
+Repeat up to `jobs_per_run` times: pick a job (`F next`, or issue `n` if given), run it to a resting stage (`ready`, `needs-human`, `needs-info`, `rejected`), report one line. `F next` prints `resume` (a job in progress), `answered` (the author replied to a question: go to Intake), `start` (new), `blocked` (the done gate: list each blocker and its next step, then stop), or `null`: then say the queue is empty and stop. With an issue number given, run `F blockers <n>` first and stop if it exits 1. A job at `ready` stays there until the human merges; then `/factory prove <n>` finishes it.
 
 ### Start or resume
 
@@ -79,7 +97,7 @@ Checkout: `git fetch origin <base> claude/factory-<n>` (the branch may not exist
 The job's stage only changes through `F move <n>`. For intake, plan, build, gate, verify and review, **the script reads the verdict from the evidence itself**: the first line of the agent's file, or the gate's record for the current commit. You don't tell it what happened; if you pass a verdict anyway and it disagrees with the files, it refuses. A missing file, a malformed first line, a gate record for another commit, an unpushed or dirty branch, or a review pass without a synced green gate are all refused with the fix. When `F move` refuses, fix the cause or stop the job and report; never work around it. Add context for the issue comment with `--note <text>`.
 
 ### Intake
-`F move <n> start`. Spawn intake. If `intake.md` says ACCEPT, run `F route <n>` first (stop the job if it refuses: intake wrote an unknown risk or surface); `F move` refuses to accept without `route.json`. Then `F move <n> --note "<text>"`, where the note is the Scope for ACCEPT, the Questions for ASK, or the Reason for REJECT, copied from `intake.md`. Post them only through that note, never as a separate comment: a later comment from you would look like the author's answer and wake the job. ASK and REJECT rest.
+`F move <n> start` (refused while another job blocks). Spawn intake. If `intake.md` says ACCEPT, run `F route <n>` first (stop the job if it refuses: intake wrote an unknown risk or surface); `F move` refuses to accept without `route.json`. Then `F move <n> --note "<text>"`, where the note is the Scope for ACCEPT, the Questions for ASK, or the Reason for REJECT, copied from `intake.md`. Post them only through that note, never as a separate comment: a later comment from you would look like the author's answer and wake the job. ASK and REJECT rest.
 
 ### Plan
 Spawn planner, then `F move <n>`. Ready: round 1 starts, go to Build. Blocked: pass the blocker from `check-plan.md` as `--note` on that same move; the job rests at `needs-info`.

@@ -10,6 +10,11 @@
 //   factory.mjs route <n>                 models and review lenses from .factory/<n>/intake.md (writes route.json)
 //   factory.mjs gate <n> [--sync]         run the checks on the current branch; --sync merges the base in first
 //   factory.mjs hook                      SubagentStop hook: nudges the builder when the checks fail
+//   factory.mjs blockers [n]              unfinished jobs that stop a new start (exit 1 if any)
+//   factory.mjs proof <n> --run <url> [--shot <url>]... [--video <url>]...
+//                                         check app proof for a merged job and write .factory/<n>/app-proof.json
+//   factory.mjs pretool                   PreToolUse hook: refuses creating or pushing claude/factory-<n> while another job blocks
+//   factory.mjs log [n]                   the task log: every move with time, link and note (all jobs without n)
 // Uses `gh api` (REST only) and git. Never merges, never pushes to the base branch.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync, rmSync } from 'node:fs'
@@ -17,7 +22,9 @@ import { join } from 'node:path'
 import {
   loadConfig, pickNext, parseState, stateComment, advance, labelChanges,
   branchName, protectedHits, missingChanges, repoFromRemote, route, parseIntake, repliedSince, isBuilderAgent,
-  EVIDENCE_STAGES, evidenceVerdict, gateRecord, staleFiles
+  EVIDENCE_STAGES, evidenceVerdict, gateRecord, staleFiles,
+  parseHistory, blockers, nextBlocked, needsDevice, parseRunUrl, linkKind, proofProblems,
+  deviceVerdict, formatLog, doneSummary, missingStages, requiredStages, factoryBranchTarget
 } from './lib.mjs'
 
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -25,6 +32,7 @@ const gh = (args, input) => {
   const out = execFileSync('gh', ['api', ...args], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] })
   return out.trim() ? JSON.parse(out) : null
 }
+const ghText = args => execFileSync('gh', ['api', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 })
 const repo = () => repoFromRemote(git('remote', 'get-url', 'origin'))
 
 // The checks and protected paths always come from the base branch, so a job branch
@@ -62,6 +70,94 @@ function issueNumber (v) {
   return Number(v)
 }
 
+// Every job: each issue with the queue label, open or closed, and its moves.
+function jobs (cfg) {
+  const op = me()
+  return pages(`repos/${r()}/issues?state=all&labels=${encodeURIComponent(cfg.labels.queue)}`)
+    .filter(i => !i.pull_request)
+    .map(i => ({ number: i.number, title: i.title, state: i.state, labels: i.labels, history: parseHistory(pages(`repos/${r()}/issues/${i.number}/comments`), op) }))
+}
+
+const blockText = list => 'another factory job is not proven done, so nothing new starts (one job at a time):\n' +
+  list.map(b => `  #${b.number} ${b.title ?? ''} [${b.stage}]: ${b.need}`).join('\n')
+
+function mergedPR (n, cfg) {
+  const owner = r().split('/')[0]
+  const prs = gh([`repos/${r()}/pulls?state=closed&head=${owner}:${branchName(n)}&per_page=100`])
+    .filter(p => p.merged_at && p.base?.ref === cfg.base_branch)
+    .sort((a, b) => b.merged_at.localeCompare(a.merged_at))
+  const pr = prs[0]
+  if (!pr) return null
+  // After a rework the branch may carry commits the merged PR didn't: those aren't merged.
+  if (gh([`repos/${r()}/pulls?state=open&head=${owner}:${branchName(n)}`]).length) return null
+  let tip = null
+  try { tip = gh([`repos/${r()}/branches/${encodeURIComponent(branchName(n))}`]).commit.sha } catch { /* branch deleted after merge */ }
+  return tip && tip !== pr.head.sha ? null : pr
+}
+
+const readJob = n => {
+  const dir = jobDir(n)
+  const files = {}
+  for (const f of existsSync(dir) ? readdirSync(dir) : []) files[f] = readFileSync(join(dir, f), 'utf8')
+  return files
+}
+
+// Re-checks app proof from scratch against GitHub. Used by `proof` and again by `move`,
+// so an edited app-proof.json can't pass.
+function proveApp (n, input, cfg) {
+  const d = cfg.done_gate
+  const pr = mergedPR(n, cfg)
+  if (!pr) return { problems: [`no merged PR from ${branchName(n)} into ${cfg.base_branch}`] }
+  const runId = parseRunUrl(input.run, r())
+  const run = gh([`repos/${r()}/actions/runs/${runId}`])
+  let appCommit = run.head_sha
+  if (d.commit_marker) {
+    appCommit = null
+    const re = new RegExp(`${d.commit_marker}[:=]\\s*([0-9a-f]{7,40})\\b`, 'g')
+    for (const job of gh([`repos/${r()}/actions/runs/${runId}/jobs?per_page=100`]).jobs) {
+      let text = ''
+      try { text = ghText([`repos/${r()}/actions/jobs/${job.id}/logs`]) } catch { continue }
+      for (const m of text.matchAll(re)) appCommit = m[1]
+    }
+    if (appCommit && appCommit.length < 40) {
+      try { appCommit = gh([`repos/${r()}/commits/${appCommit}`]).sha } catch { /* compare below reports it */ }
+    }
+  }
+  let contains = false
+  if (appCommit) {
+    try { contains = ['ahead', 'identical'].includes(gh([`repos/${r()}/compare/${pr.merge_commit_sha}...${appCommit}`]).status) } catch { contains = false }
+  }
+  const badLinks = []
+  for (const u of [...input.shots, ...input.videos]) {
+    const k = linkKind(u, r())
+    if (!k) { badLinks.push(`${u}: not a link to this repo's files, its run artifacts or a GitHub attachment`); continue }
+    if (k.kind === 'repo') {
+      try { gh([`repos/${r()}/contents/${k.path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(k.ref)}`]) } catch { badLinks.push(`${u}: not found in ${r()} at ${k.ref}`) }
+    }
+  }
+  let check = null
+  if (d.check) {
+    git('fetch', '-q', 'origin', cfg.base_branch)
+    if (git('rev-parse', 'HEAD') !== git('rev-parse', 'FETCH_HEAD')) return { problems: [`check out ${cfg.base_branch} at its latest commit first, so done_gate.check runs the base branch's version`] }
+    const env = {
+      ...process.env, FACTORY_REPO: r(), FACTORY_ISSUE: String(n), FACTORY_PR: String(pr.number), FACTORY_MERGE_SHA: pr.merge_commit_sha,
+      FACTORY_APP_COMMIT: appCommit ?? '', FACTORY_RUN_ID: String(runId), FACTORY_RUN_URL: run.html_url,
+      FACTORY_SHOTS: input.shots.join('\n'), FACTORY_VIDEOS: input.videos.join('\n')
+    }
+    const res = spawnSync('bash', ['-c', d.check], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024 })
+    check = { exit: res.status ?? 1, tail: `${res.stdout}\n${res.stderr}`.trim().split('\n').slice(-20).join('\n') }
+  }
+  const problems = proofProblems({ run, base: cfg.base_branch, appCommit, contains, shots: input.shots, videos: input.videos, badLinks, check, cfg })
+  const proof = {
+    issue: n, pr: pr.number, merge_sha: pr.merge_commit_sha, run: String(runId), run_url: run.html_url, app_commit: appCommit,
+    shots: input.shots, videos: input.videos, check_tail: check?.tail ?? '', checked_at: new Date().toISOString()
+  }
+  return { problems, proof }
+}
+
+const missingStagesFor = (history, device) => missingStages(history, requiredStages(device))
+const flagValues = (args, flag) => args.flatMap((a, i) => a === flag && args[i + 1] ? [args[i + 1]] : [])
+
 const [cmd, ...args] = process.argv.slice(2)
 const r = () => repo()
 
@@ -73,7 +169,7 @@ switch (cmd) {
   case 'labels': {
     const cfg = config({ fromBase: false })
     const have = new Set(pages(`repos/${r()}/labels`).map(l => l.name))
-    const colors = { queue: '0f766e', building: '1d76db', needs_info: 'fbca04', ready: '0e8a16', needs_human: 'b60205' }
+    const colors = { queue: '0f766e', building: '1d76db', needs_info: 'fbca04', ready: '0e8a16', needs_human: 'b60205', verify_app: '5319e7', device_check: 'd93f0b', done: '0b3d2e', needs_device: 'c5def5' }
     for (const [k, name] of Object.entries(cfg.labels)) {
       if (have.has(name)) continue
       gh([`repos/${r()}/labels`, '-f', `name=${name}`, '-f', `color=${colors[k] ?? 'ededed'}`, '-f', 'description=factory'])
@@ -96,7 +192,56 @@ switch (cmd) {
         }
       }
     }
+    // The done gate: only the one unfinished job may continue.
+    const list = blockers(jobs(cfg), null, cfg)
+    if (nextBlocked(next, list)) next = { action: 'blocked', blockers: list }
     console.log(JSON.stringify(next))
+    break
+  }
+  case 'pretool': {
+    // PreToolUse on Bash: creating or pushing claude/factory-<n> needs a clear start gate.
+    // Fails closed: if the gate can't be checked, the command is refused.
+    let n = null
+    try { n = factoryBranchTarget(JSON.parse(readFileSync(0, 'utf8') || '{}').tool_input?.command) } catch { process.exit(0) }
+    if (n === null) process.exit(0)
+    try {
+      const cfg = config()
+      const list = blockers(jobs(cfg), n, cfg)
+      if (list.length) { console.error(`factory done gate: ${blockText(list)}`); process.exit(2) }
+    } catch (e) {
+      console.error(`factory done gate: couldn't check other jobs (${e.message.split('\n')[0]}), so claude/factory-${n} is refused. Fix access and retry.`)
+      process.exit(2)
+    }
+    process.exit(0)
+  }
+  case 'blockers': {
+    const cfg = config()
+    const list = blockers(jobs(cfg), args[0] ? issueNumber(args[0]) : null, cfg)
+    console.log(list.length ? blockText(list) : 'clear: every other factory job is proven done')
+    process.exit(list.length ? 1 : 0)
+  }
+  case 'log': {
+    const cfg = config()
+    const op = me()
+    const all = args[0]
+      ? [gh([`repos/${r()}/issues/${issueNumber(args[0])}`])]
+      : pages(`repos/${r()}/issues?state=all&labels=${encodeURIComponent(cfg.labels.queue)}`).filter(i => !i.pull_request).sort((a, b) => a.number - b.number)
+    console.log(`# Factory log for ${r()}\n`)
+    for (const i of all) console.log(formatLog(i, parseHistory(pages(`repos/${r()}/issues/${i.number}/comments`), op)))
+    break
+  }
+  case 'proof': {
+    const n = issueNumber(args[0])
+    const cfg = config()
+    const from = parseState(pages(`repos/${r()}/issues/${n}/comments`), me())
+    if (from.stage !== 'verify-app') refuse(`#${n} is at ${from.stage}; proof is recorded at verify-app (after \`move ${n} merged\`)`)
+    const input = { run: flagValues(args, '--run')[0], shots: flagValues(args, '--shot'), videos: flagValues(args, '--video') }
+    if (!input.run) refuse('give the Actions run that tested the merged app: --run <url>')
+    const { problems, proof } = proveApp(n, input, cfg)
+    if (problems.length) refuse(`the app proof doesn't hold:\n- ${problems.join('\n- ')}`)
+    mkdirSync(jobDir(n), { recursive: true })
+    writeFileSync(join(jobDir(n), 'app-proof.json'), JSON.stringify(proof, null, 2) + '\n')
+    console.log(`PROOF OK: run ${proof.run} on ${proof.app_commit.slice(0, 7)} contains PR #${proof.pr}. Written to ${join(jobDir(n), 'app-proof.json')}. Next: the app-verifier, then move ${n}.`)
     break
   }
   case 'state': {
@@ -113,15 +258,43 @@ switch (cmd) {
     const cfg = config()
     const from = parseState(pages(`repos/${r()}/issues/${n}/comments`), me())
     let verdict = given
+    let body = ''
+    let device = false
+    if (given === 'start') {
+      const list = blockers(jobs(cfg), n, cfg)
+      if (list.length) refuse(blockText(list))
+    }
+    if (from.stage === 'ready' && given === 'merged') {
+      const pr = mergedPR(n, cfg)
+      if (!pr) refuse(`${branchName(n)} has no merged PR into ${cfg.base_branch} that includes its latest commit (or a PR from it is still open): the human merges first`)
+      body = `PR #${pr.number} merged ${pr.merged_at} (${pr.merge_commit_sha.slice(0, 7)}). Next: prove it in the app on ${cfg.base_branch}.`
+    }
+    if (from.stage === 'verify-app' || from.stage === 'device-check') {
+      device = needsDevice(gh([`repos/${r()}/issues/${n}`]), cfg)
+    }
+    if (from.stage === 'device-check') {
+      const approvers = cfg.done_gate.approvers.length ? cfg.done_gate.approvers : [r().split('/')[0]]
+      const dv = deviceVerdict(pages(`repos/${r()}/issues/${n}/comments`), me(), approvers)
+      if (!dv) refuse(`no \`DEVICE CHECK: PASS\` or \`DEVICE CHECK: FAIL\` comment from ${approvers.join(', ')} since #${n} entered device-check`)
+      if (given && given !== dv.verdict) refuse(`the device check says "${dv.verdict}", not "${given}"`)
+      verdict = dv.verdict
+      body = `Device check ${dv.verdict.toUpperCase()} by ${dv.by}: ${dv.url}`
+    }
     if (EVIDENCE_STAGES.has(from.stage)) {
-      const dir = jobDir(n)
-      const files = {}
-      for (const f of existsSync(dir) ? readdirSync(dir) : []) files[f] = readFileSync(join(dir, f), 'utf8')
+      const files = readJob(n)
       const lenses = from.stage === 'review' ? Object.keys(JSON.parse(files['route.json'] ?? '{"reviewers":{}}').reviewers) : []
       if (from.stage === 'review' && !lenses.length) refuse('route.json is missing: run `factory.mjs route <n>`')
       const derived = evidenceVerdict(from.stage, files, { round: from.round, head: git('rev-parse', 'HEAD'), lenses })
       if (given && given !== derived) refuse(`the evidence says "${derived}", not "${given}"`)
       verdict = derived
+      if (from.stage === 'verify-app' && verdict === 'pass') {
+        // The proof is checked again against GitHub, not trusted from the file.
+        let saved
+        try { saved = JSON.parse(files['app-proof.json']) } catch { refuse('app-proof.json is not valid JSON: run `proof` again') }
+        const { problems, proof } = proveApp(n, { run: saved.run, shots: saved.shots ?? [], videos: saved.videos ?? [] }, cfg)
+        if (problems.length) refuse(`the app proof doesn't hold any more:\n- ${problems.join('\n- ')}`)
+        body = doneSummary(parseHistory(pages(`repos/${r()}/issues/${n}/comments`), me()), proof)
+      }
       if (from.stage === 'build' && verdict === 'done') {
         if (git('status', '--porcelain')) refuse('the branch has uncommitted changes')
         git('fetch', '-q', 'origin', branchName(n))
@@ -135,15 +308,27 @@ switch (cmd) {
     }
     if (!verdict) refuse(`stage ${from.stage} needs a verdict`)
     if (from.stage === 'intake' && verdict === 'accept' && !existsSync(join(jobDir(n), 'route.json'))) refuse('run `factory.mjs route <n>` before accepting, so the job has its models and review lenses')
-    const to = advance(from, verdict, cfg)
+    const to = advance(from, verdict, cfg, { device })
+    if (to.stage === 'done') {
+      // Last line of defence: every loop stage must be on the record.
+      const history = parseHistory(pages(`repos/${r()}/issues/${n}/comments`), me())
+      const miss = missingStagesFor(history, device)
+      if (miss.length) refuse(`#${n} skipped ${miss.join(', ')}: it can't be marked done`)
+      if (from.stage === 'device-check') body = `${body}\n\n${doneSummary(history, null)}`
+    }
     const existing = existsSync(jobDir(n)) ? readdirSync(jobDir(n)) : []
     for (const f of staleFiles(to.stage, to.round, existing, { rework: verdict === 'rework' })) rmSync(join(jobDir(n), f), { force: true })
-    const text = `**factory:** ${from.stage} → **${to.stage}** (round ${to.round} of ${cfg.max_rounds})${note.length ? `\n\n${note.join(' ')}` : ''}`
+    const extra = [body, note.join(' ')].filter(Boolean).join('\n\n')
+    const text = `**factory:** ${from.stage} → **${to.stage}** (round ${to.round} of ${cfg.max_rounds})${extra ? `\n\n${extra}` : ''}`
     gh([`repos/${r()}/issues/${n}/comments`, '--input', '-'], JSON.stringify({ body: stateComment(to, text) }))
     const { add, remove } = labelChanges(to.stage, cfg)
     if (add.length) gh([`repos/${r()}/issues/${n}/labels`, '--input', '-'], JSON.stringify({ labels: add }))
     for (const l of remove) {
       try { gh(['-X', 'DELETE', `repos/${r()}/issues/${n}/labels/${encodeURIComponent(l)}`]) } catch { /* not on the issue */ }
+    }
+    if (from.stage === 'intake' && verdict === 'accept' && cfg.done_gate.device_check === 'label') {
+      const routed = JSON.parse(readFileSync(join(jobDir(n), 'route.json'), 'utf8'))
+      if (routed.device) gh([`repos/${r()}/issues/${n}/labels`, '--input', '-'], JSON.stringify({ labels: [cfg.labels.needs_device] }))
     }
     console.log(JSON.stringify({ number: n, ...to }))
     break
@@ -151,7 +336,8 @@ switch (cmd) {
   case 'route': {
     const n = issueNumber(args[0])
     const dir = join('.factory', String(n))
-    const routed = route(parseIntake(readFileSync(join(dir, 'intake.md'), 'utf8')), config())
+    const intake = parseIntake(readFileSync(join(dir, 'intake.md'), 'utf8'))
+    const routed = { ...route(intake, config()), device: intake.device }
     writeFileSync(join(dir, 'route.json'), JSON.stringify(routed, null, 2) + '\n')
     console.log(JSON.stringify(routed))
     break
@@ -222,6 +408,6 @@ switch (cmd) {
     process.exit(run.status === 0 ? 0 : 1)
   }
   default:
-    console.error('usage: factory.mjs config | labels | next | state <n> | move <n> [verdict] [--note text] | route <n> | gate <n> [--sync] | hook')
+    console.error('usage: factory.mjs config | labels | next | state <n> | move <n> [verdict] [--note text] | route <n> | gate <n> [--sync] | hook | blockers [n] | proof <n> --run <url> [--shot <url>] [--video <url>] | log [n]')
     process.exit(2)
 }

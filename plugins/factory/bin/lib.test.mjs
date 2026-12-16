@@ -102,9 +102,10 @@ test('advance counts round 1 when the first build starts', () => {
 })
 
 test('labelChanges sets exactly one stage label', () => {
-  assert.deepEqual(labelChanges('build', cfg), { add: ['factory:building'], remove: ['factory:needs-info', 'factory:ready', 'factory:needs-human'] })
-  assert.deepEqual(labelChanges('ready', cfg), { add: ['factory:ready'], remove: ['factory:building', 'factory:needs-info', 'factory:needs-human'] })
-  assert.deepEqual(labelChanges('rejected', cfg), { add: [], remove: ['factory', 'factory:building', 'factory:needs-info', 'factory:ready', 'factory:needs-human'] })
+  const later = ['factory:verify-app', 'factory:device-check', 'factory:done']
+  assert.deepEqual(labelChanges('build', cfg), { add: ['factory:building'], remove: ['factory:needs-info', 'factory:ready', 'factory:needs-human', ...later] })
+  assert.deepEqual(labelChanges('ready', cfg), { add: ['factory:ready'], remove: ['factory:building', 'factory:needs-info', 'factory:needs-human', ...later] })
+  assert.deepEqual(labelChanges('rejected', cfg), { add: [], remove: ['factory', 'factory:building', 'factory:needs-info', 'factory:ready', 'factory:needs-human', ...later] })
 })
 
 test('branchName is a claude/ branch per issue', () => {
@@ -151,8 +152,8 @@ test('route follows the repo config', () => {
 
 test('parseIntake reads the header lines', () => {
   const text = 'DECISION: ACCEPT\nRISK: medium\nSURFACES: ui, data\n\n## Summary\n- x'
-  assert.deepEqual(parseIntake(text), { decision: 'ACCEPT', risk: 'medium', surfaces: ['ui', 'data'] })
-  assert.deepEqual(parseIntake('DECISION: ASK\nRISK: low\nSURFACES: none\n'), { decision: 'ASK', risk: 'low', surfaces: [] })
+  assert.deepEqual(parseIntake(text), { decision: 'ACCEPT', risk: 'medium', surfaces: ['ui', 'data'], device: false })
+  assert.deepEqual(parseIntake('DECISION: ASK\nRISK: low\nSURFACES: none\n'), { decision: 'ASK', risk: 'low', surfaces: [], device: false })
   assert.throws(() => parseIntake('ACCEPT\n'), /DECISION/)
   assert.throws(() => parseIntake('DECISION: MAYBE\nRISK: low\nSURFACES: none'), /DECISION/)
 })
@@ -185,7 +186,7 @@ const ctx = { round: 2, head: 'abc123', lenses: ['code', 'security'] }
 const files = extra => ({ ...extra })
 
 test('evidence stages are the ones an agent or the gate decides', () => {
-  assert.deepEqual([...EVIDENCE_STAGES].sort(), ['build', 'gate', 'intake', 'plan', 'review', 'verify'])
+  assert.deepEqual([...EVIDENCE_STAGES].sort(), ['build', 'gate', 'intake', 'plan', 'review', 'verify', 'verify-app'])
 })
 
 test('intake, plan, build and verify verdicts come from the first line of their file', () => {

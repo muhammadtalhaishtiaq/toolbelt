@@ -2,7 +2,7 @@
 
 Turns GitHub issues into reviewed pull requests with Claude Code, in the cloud on a schedule or on your own machine when you ask. You stay the one who merges.
 
-> Status: v0.3, 2026-12-12. Not yet run end to end on a real repo; Mote is the first.
+> Status: v0.4, 2026-12-16: adds the done gate (one job at a time; done = merged and proven in the app). v0.3 ran end to end on Mote from 2026-12-12.
 
 ## Install
 
@@ -28,7 +28,9 @@ Then run `/factory setup` once in the repo.
 | `/factory setup` | Writes `.claude/factory.json`, creates the labels, checks that the repo's checks pass. |
 | `/factory run` | Works the next job (resumes one in progress first), up to `jobs_per_run`. |
 | `/factory run 12` | Works issue #12 now. |
-| `/factory status` | One line per job and where it rests. |
+| `/factory status` | One line per job and where it rests, and whether the done gate is clear. |
+| `/factory prove 12` | After you merge #12's PR: record app proof on the base branch and finish the job. |
+| `/factory log` | The task log: every move of every job with its time, link and note (`/factory log 12` for one). |
 | `/factory <anything>` | Feedback on a ready PR (runs another round), reject a job, file a task, or ask about a job. |
 
 For the automatic version, create a Claude Code scheduled cloud task on the repo whose prompt is `/factory run`. Runs count against your Claude plan's usage, so start with one or two runs a day.
@@ -71,7 +73,7 @@ Hand-drawn style, made with Excalidraw. Each `.excalidraw` file opens on [excali
 
 A repo's own `.claude/agents/<role>.md` adds rules to the matching step; it never changes the file or first line above. Repo docs (STATUS, DECISIONS, ROADMAP) are updated by the builder because the repo's `AGENTS.md` says so; the verifier checks it.
 
-**The state machine**: every move is checked by the script against evidence files ([edit](docs/diagrams/factory-states.excalidraw))
+**The state machine**: every move is checked by the script against evidence files. Since v0.4, `ready` continues: `merged` (checked on GitHub) → `verify-app` (proof checked) → `device-check` (where required) → `done`; a failed app check rests at `needs-human` ([edit](docs/diagrams/factory-states.excalidraw))
 
 ![the factory state machine](docs/diagrams/factory-states.svg)
 
@@ -100,10 +102,39 @@ A repo's own `.claude/agents/<role>.md` adds rules to the matching step; it neve
 | 7 | Pull request `Closes #<n>` with the plan and real command output; reviewers run | agent + GitHub | PR |
 | 8 | Fix review findings, at most 3 rounds. Before `factory:ready`, merge the latest base in and gate again | agent + script | labels, PR comments |
 | 9 | You merge. The issue closes and the board card moves to Done | you | merged PR |
+| 10 | Prove it in the app: an Actions run on the base branch that contains the merge, with screenshots and video; the script checks the facts and runs the repo's own done check, the app-verifier checks it shows the acceptance criteria | script + agent | `factory:verify-app`, proof on the issue |
+| 11 | Device check, only where the repo asks for one: a person comments `DEVICE CHECK: PASS` | you | `factory:device-check` |
+| 12 | Done: the issue gets a comment with the proof links and every stage, label `factory:done`. Only now may the next job start | script | `factory:done` |
 
 Every step that can be a script is a script (picking, gating, labels, state), so it is tested and cheap. Agents only do judgment: intake, planning, building, verifying, reviewing.
 
 **Deterministic state.** The job's stage changes only through `factory.mjs move`, a fixed state machine in `bin/lib.mjs` that refuses any move not in its table. For intake, plan, build, gate, verify and review, the script reads the verdict from the evidence itself (the agent's file, or the gate's record for the exact commit) and refuses a missing file, a malformed verdict, a stale gate, an unpushed branch, or a review pass without a green gate on the latest base. Entering a step deletes that step's old evidence, so a crashed agent can't leave a stale "pass" behind.
+
+## The done gate
+
+One job at a time, enforced in code. While any other job labeled `factory` is past `new` and not `done` (or `rejected`), nothing new starts:
+
+- `factory.mjs next` answers `{"action":"blocked","blockers":[...]}`; only the single unfinished job may resume.
+- `factory.mjs move <n> start` refuses with the list.
+- The PreToolUse hook refuses any shell command that creates or pushes another `claude/factory-<n>` branch, and fails closed when it can't check.
+- A job reaches `done` only from `verify-app` (or `device-check`): `move` re-checks the proof against GitHub, reads `app-verify.md`, and refuses if any loop stage is missing from the issue's record. A "done" that skipped a stage still blocks.
+
+Each blocker comes with its next step, for example `#8 [ready]: merge its PR (a person does), then factory.mjs move 8 merged`. `factory.mjs blockers` prints them; `factory.mjs log` prints every job's timeline.
+
+Configure it under `done_gate` in `.claude/factory.json` (all optional):
+
+| Key | Default | What |
+|---|---|---|
+| `enabled` | `true` | Turn the gate off only with a recorded decision. |
+| `workflows` | `[]` (any) | Workflow files an app-proof run may come from, for example `[".github/workflows/e2e.yml"]`. |
+| `commit_marker` | `null` | A word such as `APP_COMMIT`: the run's job logs must contain `APP_COMMIT: <sha>` naming the code the app ran, and that commit must contain the merge. Without it, the run's own commit is used, which proves nothing if the run tests an older build. |
+| `min_screenshots`, `min_videos` | `1`, `1` | Links needed: this repo's files (`blob`/`raw`, checked to exist), its run artifacts, or GitHub attachments. |
+| `check` | `null` | The repo's own done check, a command run on the base branch with `FACTORY_REPO`, `FACTORY_ISSUE`, `FACTORY_PR`, `FACTORY_MERGE_SHA`, `FACTORY_APP_COMMIT`, `FACTORY_RUN_ID`, `FACTORY_RUN_URL`, `FACTORY_SHOTS`, `FACTORY_VIDEOS`; must exit 0. Put project-specific rules here, not in the plugin. |
+| `device_check` | `"off"` | `off`, `always`, or `label` (only jobs labeled `factory:needs-device`, which intake sets from `DEVICE: yes`). |
+| `approvers` | repo owner | Logins whose `DEVICE CHECK: PASS` comment counts. |
+| `exempt` | `[]` | Issue numbers that never block. Record why in the repo's decisions. |
+
+Limits, honestly: the gate sees only issues that carry the `factory` label; work done outside the factory isn't gated. A `DEVICE CHECK` comment is trusted by its GitHub author; if the factory runs with the same account as the approver, GitHub can't tell them apart, so the skill forbids the factory from writing one.
 
 ## Models: cheapest that does the job
 
@@ -115,7 +146,7 @@ All models share your Claude plan's usage window, and smaller ones use less of i
 | medium | Sonnet | Sonnet | Sonnet | UI review, Sonnet | Security review, Opus |
 | high | Opus | Opus | Sonnet | UI review, Sonnet | Security review, Opus |
 
-Intake and the planner run on Sonnet. Override any of it under `models` in `.claude/factory.json`, for example `{"models": {"builder": {"medium": "opus"}}}`.
+Intake, the planner and the app-verifier run on Sonnet. Override any of it under `models` in `.claude/factory.json`, for example `{"models": {"builder": {"medium": "opus"}}}`.
 
 ## Rules it never breaks
 
@@ -125,6 +156,7 @@ Intake and the planner run on Sonnet. Override any of it under `models` in `.cla
 - It never skips, deletes or weakens a test to get green, and never reports a result that did not happen.
 - A branch may not edit the checks it is judged by (`protected_paths`).
 - A branch must change the files the repo requires on every task, such as its status file (`must_change`, optional; a trailing `/` means anything in that folder). The gate fails without them.
+- One job at a time: nothing new starts until every other job is merged and proven in the app (the done gate).
 
 ## State lives on GitHub
 
@@ -135,7 +167,7 @@ Cloud containers are thrown away after each run, so the factory keeps nothing im
 | File | What |
 |---|---|
 | `AGENTS.md` or `CLAUDE.md` | How to install, run checks, and where the baselines (PRD, design, decisions) are. The agents read it; nothing repo-specific lives in the plugin. |
-| `.claude/factory.json` | Checks command, base branch, `protected_paths`, `must_change`, max rounds, jobs per run, labels. Read from the base branch, so a job can't change its own rules. |
+| `.claude/factory.json` | Checks command, base branch, `protected_paths`, `must_change`, `done_gate`, max rounds, jobs per run, labels. Read from the base branch, so a job can't change its own rules. |
 | `.claude/settings.json` | Enables this plugin from the `toolbelt` marketplace, so cloud sessions load it too. |
 
 ## Where the project lives
@@ -146,10 +178,10 @@ GitHub is the whole project hub: docs (PRD, ERD in Mermaid, design, decisions) i
 
 ```
 skills/factory/SKILL.md   the orchestrator (/factory run, status, setup)
-agents/                   intake, planner, builder, verifier, reviewer (one lens per spawn: code, security, ui); a repo's own .claude/agents/<role>.md adds rules, never replaces the output contract
-hooks/hooks.json          SubagentStop: runs the checks when the builder stops, sends it back once if red
+agents/                   intake, planner, builder, verifier, reviewer (one lens per spawn: code, security, ui), app-verifier; a repo's own .claude/agents/<role>.md adds rules, never replaces the output contract
+hooks/hooks.json          SubagentStop: runs the checks when the builder stops, sends it back once if red; PreToolUse: the done gate on factory branches
 bin/lib.mjs               pure logic: picking, state machine, labels, routing, protected paths (tested)
-bin/factory.mjs           CLI: config, labels, next, state, move, route, gate [--sync], hook (gh api REST + git)
+bin/factory.mjs           CLI: config, labels, next, state, move, route, gate [--sync], hook, pretool, blockers, proof, log (gh api REST + git)
 templates/factory.json    starting config
 docs/flow/                the animated maps and their source
 ```
