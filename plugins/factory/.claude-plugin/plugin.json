@@ -1,6 +1,6 @@
 {
   "name": "factory",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Turns GitHub issues labeled `factory` into reviewed pull requests: intake, check plan, test-first build, scripted gate, independent verifier, review and fix rounds, then a done gate: one job at a time, and a job is done only after its PR merged and the app was proven on the base branch. Runs in the cloud on a schedule or locally on demand. The human always merges.",
   "author": {
     "name": "Talha Ishtiaq",
