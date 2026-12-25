@@ -4,7 +4,7 @@ Claude Code plugins I build and use myself. Start with **factory**: label a GitH
 
 5 plugins · 43 skills · 19 agents · 101/101 tests · audited in public ([PR #8](https://github.com/muhammadtalhaishtiaq/toolbelt/pull/8)) · MIT
 
-![factory refusing to start job 2 until job 1 is merged and proven](docs/assets/factory-poster.jpg)
+![factory done gate: job 1 merged and proven on main, job 2 refused until then. One job, done properly, then the next.](docs/assets/factory-hero.gif)
 
 ## Install factory (2 minutes)
 
