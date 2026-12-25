@@ -17,6 +17,7 @@ The rules that made the Showhow demo film (1:53, 3 drafts) work, generalised.
 10. **Icons and logos as SVG or 4× rasters** — small blurry icons ruin a frame.
 11. **Music under, never over** the voice; credits in the description.
 12. **Drafts are cheap, finals are not** — render drafts at 1080p, review, fix every note, then render the final.
+13. **Frames are designed, not decorated** — tokens chosen at board stage, frame-by-frame design audit in QA (`DESIGN.md`). A draft that looks AI-made never reaches the user.
 
 ## Workflow
 brief → story → **board (approve)** → capture → voice → sound → compose → QA → **draft rounds (approve)** → publish kit.
