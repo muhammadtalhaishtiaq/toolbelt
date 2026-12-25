@@ -67,7 +67,7 @@ export function loadConfig (raw) {
   for (const k of ['max_rounds', 'jobs_per_run']) {
     if (!Number.isInteger(c[k]) || c[k] < 1) throw new Error(`${CONFIG_PATH}: "${k}" must be a whole number of 1 or more`)
   }
-  if (!Array.isArray(c.protected_paths)) throw new Error(`${CONFIG_PATH}: "protected_paths" must be a list`)
+  if (!Array.isArray(c.protected_paths) || c.protected_paths.some(p => typeof p !== 'string' || !p.trim())) throw new Error(`${CONFIG_PATH}: "protected_paths" must be a list of paths`)
   c.protected_paths = [...new Set([...c.protected_paths, CONFIG_PATH])]
   if (!Array.isArray(c.must_change) || c.must_change.some(p => typeof p !== 'string' || !p.trim())) throw new Error(`${CONFIG_PATH}: "must_change" must be a list of paths every job must change (for example docs/STATUS.md)`)
   c.done_gate_explicit = Boolean(isObj(raw?.done_gate))
@@ -396,10 +396,11 @@ export function parseRunUrl (v, repo) {
 export function linkKind (url, repo) {
   const esc = repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const s = String(url ?? '').trim().replace(/[?#].*$/, '')
+  const dec = v => { try { return decodeURIComponent(v) } catch { return null } }
   let m = new RegExp(`^https://github\\.com/${esc}/(?:blob|raw)/([^/]+)/(.+)$`, 'i').exec(s)
-  if (m) return { kind: 'repo', ref: m[1], path: decodeURIComponent(m[2]) }
+  if (m) { const path = dec(m[2]); return path === null ? null : { kind: 'repo', ref: m[1], path } }
   m = new RegExp(`^https://raw\\.githubusercontent\\.com/${esc}/([^/]+)/(.+)$`, 'i').exec(s)
-  if (m) return { kind: 'repo', ref: m[1], path: decodeURIComponent(m[2]) }
+  if (m) { const path = dec(m[2]); return path === null ? null : { kind: 'repo', ref: m[1], path } }
   if (new RegExp(`^https://github\\.com/${esc}/actions/runs/\\d+/artifacts/\\d+$`, 'i').test(s)) return { kind: 'artifact' }
   if (/^https:\/\/github\.com\/user-attachments\/(assets|files)\/[\w-]+/.test(s)) return { kind: 'attachment' }
   return null
@@ -467,7 +468,7 @@ export function doneSummary (history, proof) {
 // Factory branch numbers a shell command would create, switch to, rename or push.
 // The plugin's PreToolUse hook runs the start gate for each, a second lock behind `move start`.
 // `current` is the checked-out branch, for a bare `git push`. Read-only git commands pass.
-const WRITE_GIT = /\bgit(?:\s+-[cC]\s+\S+|\s+--[\w-]+(?:=\S+)?)*\s+(checkout|switch|branch|worktree|push|update-ref|symbolic-ref|reset)\b([^;&|\n]*)/g
+const WRITE_GIT = /\bgit(?:\s+-[cC]\s+\S+|\s+-[pP]\b|\s+--[\w-]+(?:=\S+)?)*\s+(checkout|switch|branch|worktree|push|update-ref|symbolic-ref|reset)\b([^;&|\n]*)/g
 const FACTORY_REF = /claude\/factory-(\d+)\b/g
 export function factoryBranchTargets (command, current = '') {
   const s = String(command ?? '')
@@ -487,7 +488,7 @@ export function factoryBranchTargets (command, current = '') {
 const ONLY_FACTORY = /^\s*node\s+\S*factory\.mjs(?:\s+[^;&|`$<>\n]*)?$/
 const WRITES = [
   /\bgh\s+(?:issue|pr)\s+(?:comment|edit|create|close|reopen|review)\b/,
-  /\bgh\s+api\b(?=[^;&|\n]*(?:\s-[fF]\s|\s--field\b|\s--raw-field\b|\s--input\b|-X\s*(?:POST|PATCH|PUT|DELETE)\b|--method\s+(?:POST|PATCH|PUT|DELETE)\b))/,
+  /\bgh\s+api\b(?=[^;&|\n]*(?:\s-[fF](?:\s|=|[\w-]+=)|\s--(?:raw-)?field(?:\s|=)|\s--input\b|-X\s*(?:POST|PATCH|PUT|DELETE)\b|--method(?:\s+|\s*=\s*)(?:POST|PATCH|PUT|DELETE)\b))/,
   /\bcurl\b(?=[^;&|\n]*(?:\s-d\b|\s--data|-X\s*(?:POST|PATCH|PUT|DELETE)\b))/
 ]
 export function guardProblem (command) {
