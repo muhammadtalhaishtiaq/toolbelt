@@ -24,12 +24,12 @@ film/BRIEF.md  SCRIPT.md  APPROVALS.md  board/  capture/  vo/  audio/  art/  com
 |---|---|---|---|
 | 1 | `/reel:brief` | BRIEF.md | — |
 | 2 | `/reel:story` | SCRIPT.md (beats, VO lines, timings, shot list) | — |
-| 3 | `/reel:board` | `board/index.html` playable with temp voice | **you approve** (APPROVALS.md) |
+| 3 | `/reel:board` | `board/index.html` playable with temp voice + `DESIGN.md` tokens | **you approve** (APPROVALS.md) |
 | 4 | `/reel:capture` | `capture/*.mp4` + marks | — |
 | 5 | `/reel:voice` | `vo/*.wav` | — |
 | 6 | `/reel:sound` | `audio/` + CREDITS.md | — |
 | 7 | `/reel:compose` | `comp/` project, draft render | — |
-| 8 | `/reel:qa` | sheet, loudness, sharpness, claims table | — |
+| 8 | `/reel:qa` | sheet, loudness, sharpness, frame design audit, claims table | — |
 | 9 | review rounds | `out/draft-N.mp4` + your notes | **you approve** ("love it") |
 | 10 | `/reel:publish` | final render, poster, YouTube/X copy, vertical cut | — |
 
