@@ -1,49 +1,79 @@
 # toolbelt
 
-Random but genuinely useful tools I build for myself — apps, scripts, Claude/Claude Code plugins, and whatever else earns its keep.
+Claude Code plugins I build and use myself. Start with **factory**: label a GitHub issue, walk away, and a reviewed pull request shows up. It refuses to start the next job until you merge the first one and it proves it works on your main branch. You always merge.
 
-Nothing here is trying to be a polished product. It's the stuff I actually reach for.
+![factory refusing to start job 2 until job 1 is merged and proven](docs/assets/factory-poster.jpg)
 
-## What's inside
+## factory
 
-| Tool | Description |
-|---|---|
-| [`plugins/seed`](./plugins/seed) | Generate ideas and test them on a simulated crowd; go/pivot/kill verdict, `IDEA-BRIEF.md` + visual `IDEA-BOARD.html`. |
-| [`plugins/forge`](./plugins/forge) | Project lifecycle for Claude Code: router for vague requests, evidence-based gates, review agents, build loops, security baseline, anti-slop UI lane. |
-| [`plugins/factory`](./plugins/factory) | Software factory: GitHub issues labeled `factory` become reviewed PRs, in the cloud on a schedule or locally. You merge. |
-| [`plugins/reel`](./plugins/reel) | Demo films from one command: story, playable board, 2× captures, AI voice, licensed music, QA, publish kit. |
-| [`tools/md-reader`](./tools/md-reader) | Single-file HTML markdown reader & editor — open, edit, highlight, and export `.md` files with zero installs. Works offline, just open the file in a browser. |
-| [`plugins/eli5`](./plugins/eli5) | ELI5 picture-explainer skill for Claude Code and Codex. |
+A software factory for Claude Code. Issues labeled `factory` become reviewed PRs, in the cloud on a schedule or on your machine when you ask.
 
-## Start here (Claude Code plugins)
+```
+/plugin install factory --marketplace muhammadtalhaishtiaq/toolbelt
+```
+
+Then run `/factory setup` once in your repo, label an issue `factory`, and run `/factory run` (or schedule it as a cloud task).
+
+How a job flows:
+
+1. **Intake.** An agent reads the issue against your repo docs and accepts it, asks a question, or rejects it with a reason.
+2. **Plan.** A check plan maps every acceptance criterion to how it will be proven.
+3. **Build.** Test first, on its own branch. A branch cannot edit the checks it is judged by.
+4. **Gate.** A script runs your repo's own checks command. Red goes back to the builder.
+5. **Verify.** A fresh-context verifier re-runs the checks and compares the diff with the plan.
+6. **Pull request.** Draft PR with the plan and real command output, reviewed three ways: code, interface, security.
+7. **You merge.** The factory never merges, deploys, or pushes to your default branch.
+8. **Prove it.** After the merge, the app is proven working on the base branch. Only then is the job done, and only then may the next job start.
+
+That last step is the **done gate**: one job at a time, enforced in code, not in a prompt. Every state change goes through a deterministic state machine that derives verdicts from evidence files, so the agent cannot talk its way past a gate. State lives on GitHub (labels, branches, PRs), so cloud and local runs pick up each other's jobs.
+
+It has run end to end on a real project (Mote) since 2026-12-12. On 2026-12-25 the whole marketplace got an aggressive audit, 321 checks; the guard bypasses it found were fixed and merged in [PR #8](https://github.com/muhammadtalhaishtiaq/toolbelt/pull/8), with 101/101 tests passing after.
+
+Full docs, diagrams, and the done gate config: [`plugins/factory`](./plugins/factory).
+
+Honest limits, and what is next:
+
+- No evals for factory yet. Pressure cases are the next build.
+- No job lock yet: a local run and a cloud run can pick the same issue. A claim comment is the planned fix.
+- Hooks only see Claude Code's own tool calls. Anyone holding the same GitHub token can still act outside them.
+
+## The rest of the belt
+
+| Plugin | What it does | Install |
+|---|---|---|
+| [`factory`](./plugins/factory) | GitHub issues labeled `factory` become reviewed PRs. One job at a time, done gate, you merge. | `/plugin install factory --marketplace muhammadtalhaishtiaq/toolbelt` |
+| [`forge`](./plugins/forge) | Hands-on project lifecycle in chat: router for vague requests, evidence gates, review agents, security baseline, anti-slop UI lane. | `/plugin install forge --marketplace muhammadtalhaishtiaq/toolbelt` |
+| [`seed`](./plugins/seed) | Generate ideas and test them on a simulated crowd. Go, pivot, or kill verdict with a brief and a visual board. | `/plugin install seed --marketplace muhammadtalhaishtiaq/toolbelt` |
+| [`reel`](./plugins/reel) | Demo films from one command: story, playable board, real captures, voice, sound, QA, publish kit. The factory film above was made with it. | `/plugin install reel --marketplace muhammadtalhaishtiaq/toolbelt` |
+| [`eli5`](./plugins/eli5) | Explain any topic like I'm five, as a self-contained HTML picture explainer. | `/plugin install eli5 --marketplace muhammadtalhaishtiaq/toolbelt` |
+
+The plugins do not depend on each other. Install one, or all five. This repo is the marketplace:
 
 ```
 /plugin marketplace add muhammadtalhaishtiaq/toolbelt
-/plugin install forge@toolbelt
-/plugin install seed@toolbelt
-/plugin install reel@toolbelt
+/plugin install factory@toolbelt
 ```
 
-| You want to… | Type |
+| You want to... | Type |
 |---|---|
-| test an idea or get ideas | `/seed:run "<idea or theme>"` |
+| run the next labeled issue | `/factory run` |
+| see where every job rests | `/factory status` |
 | start any project | `/forge:start` |
-| know where you are and what's next | `/forge:where` (or just say "what now?") |
+| test an idea | `/seed:run "<idea or theme>"` |
 | make the demo film | `/reel:make <url>` |
 
-The three plugins don't depend on each other; they only share optional files (`IDEA-BRIEF.md`, `STATUS.md`). Full guide: [`plugins/forge/playbooks/START-HERE.md`](./plugins/forge/playbooks/START-HERE.md).
+Also in here: [`tools/md-reader`](./tools/md-reader), a single-file HTML markdown reader and editor that works offline. Just open the file in a browser.
 
 ## Structure
 
 ```
 toolbelt/
-├── tools/       # standalone apps/utilities (usually single-file, run locally)
 ├── .claude-plugin/marketplace.json   # makes this repo a Claude Code plugin marketplace
-├── plugins/     # Claude / Claude Code plugins and skills
+├── plugins/     # factory, forge, seed, reel, eli5
+├── docs/        # assets for this README
+├── tools/       # standalone apps and utilities
 └── scripts/     # small one-off scripts
 ```
-
-Folders get added as things get built — this isn't planned out in advance.
 
 ## License
 
