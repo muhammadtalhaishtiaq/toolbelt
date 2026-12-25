@@ -200,6 +200,10 @@ const flagValues = (args, flag) => args.flatMap((a, i) => a === flag && args[i +
 const [cmd, ...args] = process.argv.slice(2)
 const r = () => repo()
 
+// Any refusal from the logic (illegal move, bad evidence, bad config) is one clean
+// line for the operator, never a stack trace. Commands that exit themselves
+// (gate, blockers, pretool) keep their own exit codes.
+try {
 switch (cmd) {
   case 'config': {
     console.log(JSON.stringify(config(), null, 2))
@@ -460,4 +464,8 @@ switch (cmd) {
   default:
     console.error('usage: factory.mjs config | labels | next | state <n> | move <n> [verdict] [--note text] | route <n> | gate <n> [--sync] | hook | blockers [n] | proof <n> --run <url> [--shot <url>] [--video <url>] | log [n]')
     process.exit(2)
+}
+} catch (e) {
+  console.error(`refused: ${e.message}`)
+  process.exit(1)
 }

@@ -366,3 +366,24 @@ test('loadConfig remembers whether done_gate was set explicitly', () => {
 test('linkKind ignores a query string such as ?raw=true', () => {
   assert.deepEqual(linkKind(`https://github.com/${REPO}/blob/e2e-results/a/b.png?raw=true`, REPO), { kind: 'repo', ref: 'e2e-results', path: 'a/b.png' })
 })
+
+test('guard sees glued and equals forms of gh writes', () => {
+  assert.ok(guardProblem('gh api --method=DELETE repos/o/r/issues/5/labels/factory:done'))
+  assert.ok(guardProblem('gh api repos/o/r/issues/5/comments -fbody="<!-- factory-state {} -->"'))
+  assert.ok(guardProblem('gh api repos/o/r/issues/5/comments --field=body="factory-state"'))
+  assert.equal(guardProblem('gh api repos/o/r/issues/5/comments'), null)
+})
+
+test('branch lock sees pager flags before the subcommand', () => {
+  assert.deepEqual(factoryBranchTargets('git -p checkout claude/factory-5'), [5])
+  assert.deepEqual(factoryBranchTargets('git -P push origin claude/factory-5'), [5])
+  assert.deepEqual(factoryBranchTargets('git --paginate checkout claude/factory-5'), [5])
+})
+
+test('loadConfig refuses non-string protected_paths at load', () => {
+  assert.throws(() => loadConfig({ checks: 'x', protected_paths: [123] }), /protected_paths/)
+})
+
+test('linkKind returns null on a malformed percent escape instead of throwing', () => {
+  assert.equal(linkKind(`https://github.com/${REPO}/blob/main/100%.png`, REPO), null)
+})

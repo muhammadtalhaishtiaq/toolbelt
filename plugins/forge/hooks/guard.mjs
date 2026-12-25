@@ -18,7 +18,7 @@ const SAFE_ENV = /\.env\.(example|sample|template|defaults)$/
 export const isEnvFile = p => /(^|\/)\.env(\.[\w.-]+)?$/.test(p) && !SAFE_ENV.test(p)
 
 export const DANGER = [
-  ['raw innerHTML (XSS risk; render as text or sanitise)', /\.innerHTML\s*=(?!=)|dangerouslySetInnerHTML/],
+  ['raw innerHTML (XSS risk; render as text or sanitise)', /\.innerHTML\s*\+?=(?!=)|dangerouslySetInnerHTML/],
   ['eval / new Function on dynamic input', /\beval\s*\(|new\s+Function\s*\(/],
   ['shell command built from a string (use execFile with an args array)', /\bexec(?:Sync)?\s*\(\s*`[^`]*\$\{|subprocess\.\w+\([^)]*shell\s*=\s*True|os\.system\s*\(/],
   ['SQL built by string concatenation or interpolation (use parameters)', /\b(SELECT|INSERT|UPDATE|DELETE)\b[^;\n]*(\$\{[^}]+\}|['"]\s*\+\s*\w)/i],
@@ -63,10 +63,22 @@ export function pre(ev, root) {
     const c = i.command ?? ''
     const envRef = c.match(/(?:^|[\s'"=<>|;&])((?:[\w./-]*\/)?\.env(?:\.[\w.-]+)?)(?=$|[\s'"|;&>])/g)?.map(s => s.trim().replace(/^[\s'"=<>|;&]+/, '')) ?? []
     const bad = envRef.filter(isEnvFile)
-    if (bad.length && /\b(cat|less|more|head|tail|bat|grep|rg|awk|sed|source|xxd|strings|curl|base64)\b|^\.\s/.test(c)) return deny(`forge guard: this command would read ${bad[0]} (secrets). Not allowed.`)
-    const src = c.match(/\b(?:cp|scp|rsync|mv)\s+(?:-\w+\s+)*['"]?([^\s'"]+)/)?.[1]
-    if (src && isEnvFile(src)) return deny(`forge guard: copying ${src} would spread secrets. Not allowed.`)
-    if (/\bgit\s+add\b/.test(c) && bad.length) return deny(`forge guard: ${bad[0]} must never be committed. Add it to .gitignore instead.`)
+    // Mention-based, not a reader denylist: any shell command that touches a real
+    // .env file is denied unless it is clearly safe (listing it, checking gitignore,
+    // handing it to a tool via --env-file, or creating it from the example).
+    // Interpreter one-liners, archives and redirects all read secrets just as well
+    // as cat does, so naming the file is the signal.
+    if (bad.length) {
+      const safe = /^\s*(ls|stat|file|test|echo|printf)\b/.test(c) ||
+        /\bgit\s+(status|check-ignore)\b/.test(c) ||
+        /--env-file\b/.test(c) ||
+        /\b(?:cp|mv)\s+(?:-\w+\s+)*['"]?[\w./-]*\.env\.(example|sample|template|defaults)['"]?\s/.test(c)
+      if (!safe) return deny(`forge guard: this command touches ${bad[0]} (secrets). Not allowed. Use .env.example for variable names.`)
+    }
+    if (/\bgit\s+add\s+(?:\.|-A|--all)(?=$|\s)/.test(c) && existsSync(join(root, '.env'))) {
+      const gi = existsSync(join(root, '.gitignore')) ? readFileSync(join(root, '.gitignore'), 'utf8') : ''
+      if (!/^\.env/m.test(gi)) return deny('forge guard: .env exists and is not in .gitignore, so this `git add` would commit secrets. Add .env to .gitignore first.')
+    }
     for (const r of loadRules(root)) if (r.action === 'block' && r.on.includes('bash') && r.pattern.test(c)) return deny(`forge rule "${r.name}": ${r.message}`)
     return null
   }
